@@ -224,6 +224,28 @@ class VersionRolloverAndIsolationTests(unittest.TestCase):
         self.assertEqual(found.version, "0.1.0")
         self.assertIsNone(find_latest_exe_release(releases, current_version="0.1.0"))
 
+    def test_updater_script_is_hidden_and_safe(self) -> None:
+        from src.updater import build_ps_update_script, build_vbs_launcher
+
+        cur_exe = Path("C:/工具 目录/app's.exe")
+        new_exe = Path("C:/Temp/groq_voice_update_1/new.exe")
+        log_path = Path("C:/工具 目录/update.log")
+        vbs_path = Path("C:/Temp/groq_voice_update_1/apply_update.vbs")
+        ps_path = Path("C:/Temp/groq_voice_update_1/apply_update.ps1")
+
+        ps = build_ps_update_script(cur_exe, new_exe, log_path, vbs_path, ps_path)
+        self.assertNotIn("tasklist", ps.lower())
+        self.assertNotIn("timeout /t", ps.lower())
+        self.assertIn("FileShare]::None", ps)
+        self.assertIn("_MEIPASS*", ps)
+        self.assertIn("app''s.exe", ps)
+        self.assertIn("Start-Process -FilePath $curExe", ps)
+
+        vbs = build_vbs_launcher(ps_path)
+        self.assertIn("WScript.Shell", vbs)
+        self.assertIn("-WindowStyle Hidden", vbs)
+        self.assertIn(", 0, False", vbs)
+
 
 class MultiTranslatorTests(unittest.TestCase):
     def _sample_langs(self) -> list[LanguageItem]:

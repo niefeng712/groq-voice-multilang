@@ -9,6 +9,7 @@ replaces the selected language back into the previously active window.
 from __future__ import annotations
 
 import logging
+import os
 import sys
 import threading
 import traceback
@@ -651,7 +652,11 @@ class VoiceTranslatorApp:
             return
         try:
             self._updater.apply_exe_update(Path(exe_path_str))
+            if dlg is not None:
+                dlg.set_update_status("正在静默替换并重启新版本…", kind="ok", busy=True)
             self.quit()
+            # Guarantee PyInstaller process terminates and drops its EXE file lock promptly.
+            QTimer.singleShot(600, lambda: os._exit(0))
         except UpdateError as exc:
             _show_top_msg(
                 parent,

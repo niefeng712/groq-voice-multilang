@@ -116,8 +116,123 @@ class UpdateError(RuntimeError):
     """Raised when checking or applying an EXE update fails."""
 
 
+def _ps_quote(value: str) -> str:
+    """Escape a string safely for single-quoted PowerShell literals."""
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _vbs_quote(value: str) -> str:
+    """Escape a string safely for double-quoted VBScript literals."""
+    return '"' + value.replace('"', '""') + '"'
+
+
+def build_ps_update_script(
+    current_exe: Path,
+    new_exe: Path,
+    log_path: Path,
+    vbs_path: Path,
+    ps_path: Path,
+) -> str:
+    """Build a silent PowerShell self-updater script safe for Chinese paths and PyInstaller --onefile."""
+    cur_q = _ps_quote(str(current_exe))
+    new_q = _ps_quote(str(new_exe))
+    bak_q = _ps_quote(str(current_exe) + ".bak")
+    log_q = _ps_quote(str(log_path))
+    vbs_q = _ps_quote(str(vbs_path))
+    ps_q = _ps_quote(str(ps_path))
+    work_dir_q = _ps_quote(str(current_exe.parent))
+
+    return "\r\n".join(
+        [
+            "$ErrorActionPreference = 'Stop'",
+            f"$curExe = {cur_q}",
+            f"$newExe = {new_q}",
+            f"$bakExe = {bak_q}",
+            f"$logFile = {log_q}",
+            f"$vbsFile = {vbs_q}",
+            f"$psFile = {ps_q}",
+            f"$workDir = {work_dir_q}",
+            "function Write-Log([string]$msg) {",
+            "  try {",
+            "    $line = (Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + ' ' + $msg",
+            "    Add-Content -Path $logFile -Value $line -Encoding UTF8",
+            "  } catch {}",
+            "}",
+            "Write-Log ('Start update: ' + $newExe + ' -> ' + $curExe)",
+            "if (-not (Test-Path -LiteralPath $newExe)) {",
+            "  Write-Log 'ERROR: downloaded EXE missing'",
+            "  exit 1",
+            "}",
+            "# Poll the actual exclusive file lock until the exiting EXE releases it.",
+            "$unlocked = $false",
+            "for ($i = 0; $i -lt 60; $i++) {",
+            "  Start-Sleep -Milliseconds 500",
+            "  try {",
+            "    $fs = [System.IO.File]::Open($curExe, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)",
+            "    $fs.Close()",
+            "    $fs.Dispose()",
+            "    $unlocked = $true",
+            "    break",
+            "  } catch {",
+            "    # Still locked by exiting EXE or antivirus scan",
+            "  }",
+            "}",
+            "Write-Log ('Lock released: ' + $unlocked)",
+            "$replaced = $false",
+            "for ($j = 0; $j -lt 20; $j++) {",
+            "  try {",
+            "    if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }",
+            "    if (Test-Path -LiteralPath $curExe) { Move-Item -LiteralPath $curExe -Destination $bakExe -Force }",
+            "    Copy-Item -LiteralPath $newExe -Destination $curExe -Force",
+            "    if ((Test-Path -LiteralPath $curExe) -and ((Get-Item -LiteralPath $curExe).Length -gt 1024)) {",
+            "      $replaced = $true",
+            "      break",
+            "    }",
+            "  } catch {",
+            "    Write-Log ('Retry ' + $j + ' failed: ' + $_.Exception.Message)",
+            "    if ((-not (Test-Path -LiteralPath $curExe)) -and (Test-Path -LiteralPath $bakExe)) {",
+            "      Move-Item -LiteralPath $bakExe -Destination $curExe -Force -ErrorAction SilentlyContinue",
+            "    }",
+            "    Start-Sleep -Milliseconds 500",
+            "  }",
+            "}",
+            "if ($replaced) {",
+            "  Write-Log 'Replace succeeded, removing backup and launching new EXE'",
+            "  if (Test-Path -LiteralPath $bakExe) { Remove-Item -LiteralPath $bakExe -Force -ErrorAction SilentlyContinue }",
+            "  # Strip PyInstaller onefile env vars so the new EXE unpacks its own bundle cleanly.",
+            "  Get-ChildItem Env: | Where-Object { $_.Name -like '_MEIPASS*' -or $_.Name -like '_PYI*' } | ForEach-Object {",
+            "    Remove-Item ('Env:' + $_.Name) -ErrorAction SilentlyContinue",
+            "  }",
+            "  Start-Process -FilePath $curExe -WorkingDirectory $workDir",
+            "} else {",
+            "  Write-Log 'ERROR: replace failed after retries; attempting rollback'",
+            "  if ((-not (Test-Path -LiteralPath $curExe)) -and (Test-Path -LiteralPath $bakExe)) {",
+            "    Move-Item -LiteralPath $bakExe -Destination $curExe -Force -ErrorAction SilentlyContinue",
+            "  }",
+            "  if (Test-Path -LiteralPath $curExe) {",
+            "    Start-Process -FilePath $curExe -WorkingDirectory $workDir",
+            "  }",
+            "}",
+            "Remove-Item -LiteralPath $newExe -Force -ErrorAction SilentlyContinue",
+            "Remove-Item -LiteralPath $vbsFile -Force -ErrorAction SilentlyContinue",
+            "Remove-Item -LiteralPath $psFile -Force -ErrorAction SilentlyContinue",
+        ]
+    ) + "\r\n"
+
+
+def build_vbs_launcher(ps_script_path: Path) -> str:
+    """Build a GUI-subsystem VBScript wrapper that runs PowerShell with window style 0 (completely hidden)."""
+    cmd = f'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{ps_script_path}"'
+    return "\r\n".join(
+        [
+            'Set sh = CreateObject("WScript.Shell")',
+            f"sh.Run {_vbs_quote(cmd)}, 0, False",
+        ]
+    ) + "\r\n"
+
+
 class WindowsUpdater:
-    """Checks GitHub Releases (exe-v*) and updates the running single-file EXE."""
+    """Checks GitHub Releases (exe-v*) and updates the running single-file EXE silently."""
 
     def __init__(self, repo: str = DEFAULT_GITHUB_REPO, session: requests.Session | None = None) -> None:
         self.repo = repo.strip() or DEFAULT_GITHUB_REPO
@@ -218,49 +333,47 @@ class WindowsUpdater:
 
     @staticmethod
     def apply_exe_update(new_exe_path: Path) -> None:
-        """Spawn a detached batch script that replaces the running EXE and relaunches it."""
+        """Launch a completely hidden updater (wscript -> PowerShell) with zero black CMD window."""
         if not WindowsUpdater.is_frozen_windows_exe():
             raise UpdateError("当前处于源码运行模式，请在 GitHub Release 页面手动更新或 git pull。")
 
         current_exe = Path(sys.executable).resolve()
-        pid = os.getpid()
-        bat_path = new_exe_path.parent / "apply_update.bat"
+        work_dir = new_exe_path.parent
+        ps_path = work_dir / "apply_update.ps1"
+        vbs_path = work_dir / "apply_update.vbs"
+        log_path = current_exe.parent / "update.log"
 
-        # Wait until this PID exits so Windows unlocks the running .exe file.
-        script = "\r\n".join(
-            [
-                "@echo off",
-                "chcp 65001 >nul",
-                f"set PID={pid}",
-                f'set "NEW_EXE={new_exe_path}"',
-                f'set "CUR_EXE={current_exe}"',
-                ":wait_loop",
-                'tasklist /FI "PID eq %PID%" 2>NUL | find /I "%PID%" >NUL',
-                "if not errorlevel 1 (",
-                "  timeout /t 1 /nobreak >NUL",
-                "  goto wait_loop",
-                ")",
-                "timeout /t 1 /nobreak >NUL",
-                'copy /Y "%NEW_EXE%" "%CUR_EXE%" >NUL',
-                'if errorlevel 1 (',
-                '  move /Y "%NEW_EXE%" "%CUR_EXE%" >NUL',
-                ")",
-                'start "" "%CUR_EXE%"',
-                'del /f /q "%NEW_EXE%" >NUL 2>&1',
-                'del /f /q "%~f0" >NUL 2>&1',
-            ]
-        ) + "\r\n"
+        ps_script = build_ps_update_script(current_exe, new_exe_path, log_path, vbs_path, ps_path)
+        vbs_script = build_vbs_launcher(ps_path)
 
-        bat_path.write_text(script, encoding="utf-8")
+        # UTF-8 with BOM ensures Windows PowerShell 5.1 reads Chinese paths accurately.
+        ps_path.write_text(ps_script, encoding="utf-8-sig")
+        # UTF-16 LE handles Unicode/Chinese paths safely in wscript.exe.
+        vbs_path.write_text(vbs_script, encoding="utf-16")
+
+        # Build a clean env without PyInstaller's _MEIPASS* markers so the child starts cleanly.
+        clean_env = {
+            k: v for k, v in os.environ.items() if not k.startswith("_MEIPASS") and not k.startswith("_PYI")
+        }
 
         creation_flags = 0
         if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            # Do NOT combine with DETACHED_PROCESS (Windows ignores CREATE_NO_WINDOW when both are set).
             creation_flags |= subprocess.CREATE_NO_WINDOW
-        if hasattr(subprocess, "DETACHED_PROCESS"):
-            creation_flags |= subprocess.DETACHED_PROCESS
+
+        startupinfo = None
+        if hasattr(subprocess, "STARTUPINFO"):
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0  # SW_HIDE
 
         subprocess.Popen(
-            ["cmd.exe", "/c", str(bat_path)],
+            ["wscript.exe", "//B", "//Nologo", str(vbs_path)],
+            env=clean_env,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
             creationflags=creation_flags,
+            startupinfo=startupinfo,
             close_fds=True,
         )
