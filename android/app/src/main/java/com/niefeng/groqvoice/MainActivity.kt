@@ -30,6 +30,7 @@ class MainActivity : AppCompatActivity() {
     private val groqClient = GroqClient()
     private val translatorClient = TranslatorClient()
     private val recorder = AudioRecorderHelper()
+    private lateinit var localAsr: LocalSenseVoiceRecognizer
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -69,6 +70,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(R.layout.activity_main)
 
         config = AppConfig(this)
+        localAsr = LocalSenseVoiceRecognizer(applicationContext)
         tvStatus = findViewById(R.id.tvStatus)
         tvTimer = findViewById(R.id.tvTimer)
         tvBanner = findViewById(R.id.tvBanner)
@@ -169,13 +171,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun shouldUseLocalSenseVoice(): Boolean {
+        if (config.asrProvider == AppConfig.ASR_PROVIDER_GROQ) return false
+        return localAsr.isModelBundled()
+    }
+
     private fun toggleRecording() {
         if (recorder.isRecording) {
             stopAndTranscribe()
             return
         }
-        if (!config.hasApiKey()) {
-            showBanner("语音识别需要 Groq API Key；文字翻译可直接用 Google / 微软免费服务。")
+        val useLocal = shouldUseLocalSenseVoice()
+        if (config.asrProvider == AppConfig.ASR_PROVIDER_LOCAL && !useLocal) {
+            showBanner("未检测到内置 SenseVoice 离线模型，请升级最新完整版 APK 或在设置中切回 Groq Whisper。")
+            return
+        }
+        if (!useLocal && !config.hasApiKey()) {
+            showBanner("语音识别需要 Groq API Key（或安装内置 SenseVoice 离线版）；文字翻译可直接用 Google / 微软免费服务。")
             return
         }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
@@ -215,18 +227,27 @@ class MainActivity : AppCompatActivity() {
             return
         }
 
-        tvStatus.text = "正在识别中文语音…"
+        val useLocal = shouldUseLocalSenseVoice()
+        tvStatus.text = if (useLocal) {
+            "正在使用内置 SenseVoice 离线识别…"
+        } else {
+            "正在识别中文语音…"
+        }
         btnRecord.isEnabled = false
         btnTranslate.isEnabled = false
 
         executor.execute {
             try {
-                val text = groqClient.transcribeAudio(
-                    wavBytes = wavBytes,
-                    apiKey = config.apiKey,
-                    model = config.whisperModel,
-                    language = "zh"
-                )
+                val text = if (useLocal) {
+                    localAsr.transcribeWavBytes(wavBytes)
+                } else {
+                    groqClient.transcribeAudio(
+                        wavBytes = wavBytes,
+                        apiKey = config.apiKey,
+                        model = config.whisperModel,
+                        language = "zh"
+                    )
+                }
                 mainHandler.post {
                     etSource.setText(text)
                     translateText(text)
@@ -333,6 +354,7 @@ class MainActivity : AppCompatActivity() {
         mainHandler.removeCallbacks(timerRunnable)
         if (recorder.isRecording) recorder.cancel()
         executor.shutdownNow()
+        if (::localAsr.isInitialized) localAsr.release()
         super.onDestroy()
     }
 

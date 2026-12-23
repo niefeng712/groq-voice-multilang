@@ -73,7 +73,7 @@ groq-voice-multilang/
 
 GitHub Release 会同时发布单文件 `text-voice-multilang-vX.Y.Z-windows.exe` 和便携版 `text-voice-multilang-vX.Y.Z-windows-portable.zip`（内含 `.exe`、`config.example.json` 和 `README.md`）。Android 端发布文件为 `text-voice-multilang-vX.Y.Z-android.apk`。
 
-> **关于 Android APK 使用本地模型**：`sensevoice` + `whisper-base` + `whisper-small` 三个模型合计约 800MB～1.5GB+，不适合直接打包进 APK（下载、更新和安装都会过于臃肿）。Android 端推荐继续使用轻量的云端 Groq Whisper；如后续需要纯离线，更合理的方式是在 App 内通过 `sherpa-onnx` **一次性导入单个轻量 `sensevoice` INT8 模型文件夹**，而不是每次发版重新打包进 APK。
+> **关于 Android APK 内置 SenseVoice 离线模型**：`Build Android APK` 工作流会在打包时自动下载并缓存 `sherpa-onnx` AAR 和 **SenseVoice INT8** 模型（`model.int8.onnx` + `tokens.txt`），直接打包进 `text-voice-multilang-vX.Y.Z-android.apk`（体积约 240～270MB，安装后免 Groq API Key 即可离线识别中文/英文/日语/韩语/粤语，同时保留切换回 Groq Whisper 的选项）。
 
 **获取 Groq API Key**：前往 Groq Console 创建 `gsk_` 开头的密钥。首次启动工具时会自动弹出「设置 → API 与模型」，填入后点击「测试连接」验证通过再保存即可。
 

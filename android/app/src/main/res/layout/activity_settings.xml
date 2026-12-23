@@ -142,7 +142,30 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="14dp"
-            android:text="语音识别模型（Whisper）"
+            android:text="语音识别引擎（已内置 SenseVoice INT8 离线模型）"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+
+        <Spinner
+            android:id="@+id/spAsrProvider"
+            android:layout_width="match_parent"
+            android:layout_height="46dp"
+            android:layout_marginTop="6dp"
+            android:background="@color/bg_input" />
+
+        <TextView
+            android:id="@+id/tvAsrStatus"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:textColor="@color/accent_teal_bright"
+            android:textSize="12sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:text="云端 Whisper 模型（仅使用 Groq 云端语音识别时生效）"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
 

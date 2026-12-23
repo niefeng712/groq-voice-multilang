@@ -28,7 +28,7 @@ concurrency:
 jobs:
   build-android:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     steps:
       - name: Checkout repository with full tag history
@@ -150,6 +150,61 @@ jobs:
             echo "mode=generated (temp - set 1 secret ANDROID_KEYSTORE_PASSWORD for permanent upgrades)" >> "$GITHUB_OUTPUT"
           fi
 
+      - name: Cache sherpa-onnx AAR and SenseVoice INT8 model
+        uses: actions/cache@v4
+        with:
+          path: |
+            android/app/libs/sherpa-onnx.aar
+            android/app/src/main/assets/sensevoice
+          key: sherpa-onnx-1.12.21-sensevoice-int8-2024-07-17
+
+      - name: Download sherpa-onnx AAR and SenseVoice INT8 model
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p android/app/libs android/app/src/main/assets/sensevoice
+
+          AAR_PATH="android/app/libs/sherpa-onnx.aar"
+          if [[ ! -s "$AAR_PATH" ]]; then
+            echo "Downloading sherpa-onnx-1.12.21.aar..."
+            curl -fL --retry 3 --retry-delay 3 -o "$AAR_PATH" \
+              "https://huggingface.co/csukuangfj/sherpa-onnx-libs/resolve/main/android/aar/sherpa-onnx-1.12.21.aar"
+          fi
+          AAR_SIZE=$(stat -c%s "$AAR_PATH")
+          echo "sherpa-onnx.aar size: ${AAR_SIZE} bytes"
+          if (( AAR_SIZE < 1000000 )); then
+            echo "ERROR: sherpa-onnx.aar looks invalid (${AAR_SIZE} bytes)" >&2
+            exit 1
+          fi
+
+          MODEL_OUT="android/app/src/main/assets/sensevoice/model.int8.onnx"
+          TOKENS_OUT="android/app/src/main/assets/sensevoice/tokens.txt"
+          if [[ ! -s "$MODEL_OUT" || ! -s "$TOKENS_OUT" ]]; then
+            echo "Downloading SenseVoice INT8 model archive..."
+            TMP_TAR="${RUNNER_TEMP}/sensevoice.tar.bz2"
+            TMP_EXT="${RUNNER_TEMP}/sensevoice_ext"
+            rm -rf "$TMP_EXT"
+            mkdir -p "$TMP_EXT"
+            curl -fL --retry 3 --retry-delay 3 -o "$TMP_TAR" \
+              "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17.tar.bz2"
+            tar -xjf "$TMP_TAR" -C "$TMP_EXT"
+            FOUND_MODEL=$(find "$TMP_EXT" -name "model.int8.onnx" -type f | head -n 1)
+            FOUND_TOKENS=$(find "$TMP_EXT" -name "tokens.txt" -type f | head -n 1)
+            if [[ -z "$FOUND_MODEL" || -z "$FOUND_TOKENS" ]]; then
+              echo "ERROR: model.int8.onnx or tokens.txt not found inside archive" >&2
+              exit 1
+            fi
+            cp "$FOUND_MODEL" "$MODEL_OUT"
+            cp "$FOUND_TOKENS" "$TOKENS_OUT"
+            rm -rf "$TMP_TAR" "$TMP_EXT"
+          fi
+          ls -lh android/app/libs/sherpa-onnx.aar android/app/src/main/assets/sensevoice/
+          MODEL_SIZE=$(stat -c%s "$MODEL_OUT")
+          if (( MODEL_SIZE < 50000000 )); then
+            echo "ERROR: model.int8.onnx looks too small (${MODEL_SIZE} bytes)" >&2
+            exit 1
+          fi
+
       - name: Build signed Android APK
         working-directory: android
         run: |
@@ -202,8 +257,9 @@ jobs:
           make_latest: "false"
           generate_release_notes: true
           body: |
-            ### 文本语音多语言 · Android APK 版 `v${{ steps.ver.outputs.version }}`（versionCode `${{ steps.ver.outputs.version_code }}`）
-            - 文件：`text-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk`（已去 Groq 命名前缀；内部包名保持不变，可直接覆盖升级旧版）
+            ### 文本语音多语言 · Android APK 版（内置 SenseVoice 离线模型）`v${{ steps.ver.outputs.version }}`（versionCode `${{ steps.ver.outputs.version_code }}`）
+            - 文件：`text-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk`（内部包名保持不变，可直接覆盖升级旧版）
+            - **已内置离线语音模型**：`sherpa-onnx` + **SenseVoice INT8**（`zh/en/ja/ko/yue`），安装后**免 Groq API Key** 即可本地离线语音转写；仍可在设置中切换回 Groq Whisper 云端。
             - 版本序列：独立于 Windows EXE，按 `v0.0.1 → ... → v0.0.9 → v0.1.0 → ... → v0.9.9 → v1.0.0` 自动递增。
             - 签名方式：`${{ steps.sign.outputs.mode }}`（复用永久加密签名实现免卸载覆盖升级）。
             - 客户端内更新：在设置页点击「检查 APK 更新」即可检测 `apk-v*` 新版本并下载安装。

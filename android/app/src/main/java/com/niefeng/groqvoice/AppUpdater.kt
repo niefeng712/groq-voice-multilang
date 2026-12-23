@@ -24,7 +24,7 @@ data class ApkReleaseInfo(
 class AppUpdater {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
+        .readTimeout(180, TimeUnit.SECONDS)
         .build()
 
     fun checkLatestApkRelease(currentVersion: String): ApkReleaseInfo? {

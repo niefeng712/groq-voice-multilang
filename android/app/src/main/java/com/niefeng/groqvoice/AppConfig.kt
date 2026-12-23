@@ -30,6 +30,11 @@ class AppConfig(context: Context) {
         get() = prefs.getString(KEY_API_KEY, "")?.trim().orEmpty()
         set(value) = prefs.edit().putString(KEY_API_KEY, value.trim()).apply()
 
+    var asrProvider: String
+        get() = prefs.getString(KEY_ASR_PROVIDER, ASR_PROVIDER_AUTO)?.trim()
+            ?.takeIf { it in ASR_PROVIDER_ORDER } ?: ASR_PROVIDER_AUTO
+        set(value) = prefs.edit().putString(KEY_ASR_PROVIDER, value.trim()).apply()
+
     var whisperModel: String
         get() = prefs.getString(KEY_WHISPER_MODEL, DEFAULT_WHISPER_MODEL)?.trim()
             ?.ifEmpty { DEFAULT_WHISPER_MODEL } ?: DEFAULT_WHISPER_MODEL
@@ -76,10 +81,27 @@ class AppConfig(context: Context) {
         private const val KEY_GEMINI_KEY = "gemini_api_key"
         private const val KEY_GEMINI_MODEL = "gemini_model"
         private const val KEY_API_KEY = "groq_api_key"
+        private const val KEY_ASR_PROVIDER = "asr_provider"
         private const val KEY_WHISPER_MODEL = "whisper_model"
         private const val KEY_TRANSLATION_MODEL = "translation_model"
         private const val KEY_INCLUDE_ORIGINAL = "include_original"
         private const val KEY_ENABLED_LANGS = "enabled_langs"
+
+        const val ASR_PROVIDER_AUTO = "auto"
+        const val ASR_PROVIDER_LOCAL = "local"
+        const val ASR_PROVIDER_GROQ = "groq"
+
+        val ASR_PROVIDER_ORDER = listOf(
+            ASR_PROVIDER_AUTO,
+            ASR_PROVIDER_LOCAL,
+            ASR_PROVIDER_GROQ
+        )
+
+        val ASR_PROVIDER_LABELS = listOf(
+            "自动（优先内置 SenseVoice 离线）",
+            "仅内置 SenseVoice 离线（免 Key）",
+            "仅 Groq Whisper（云端）"
+        )
 
         const val PROVIDER_GOOGLE_FREE = "google_free"
         const val PROVIDER_MICROSOFT_FREE = "microsoft_free"

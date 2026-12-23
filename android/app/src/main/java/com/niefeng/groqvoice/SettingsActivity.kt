@@ -30,6 +30,8 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var etApiKey: EditText
     private lateinit var tvTestResult: TextView
     private lateinit var tvUpdateStatus: TextView
+    private lateinit var spAsrProvider: Spinner
+    private lateinit var tvAsrStatus: TextView
     private lateinit var spWhisperModel: Spinner
     private lateinit var spTranslationModel: Spinner
     private lateinit var cbIncludeOriginal: CheckBox
@@ -47,6 +49,8 @@ class SettingsActivity : AppCompatActivity() {
         etApiKey = findViewById(R.id.etApiKey)
         tvTestResult = findViewById(R.id.tvTestResult)
         tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
+        spAsrProvider = findViewById(R.id.spAsrProvider)
+        tvAsrStatus = findViewById(R.id.tvAsrStatus)
         spWhisperModel = findViewById(R.id.spWhisperModel)
         spTranslationModel = findViewById(R.id.spTranslationModel)
         cbIncludeOriginal = findViewById(R.id.cbIncludeOriginal)
@@ -72,6 +76,22 @@ class SettingsActivity : AppCompatActivity() {
         spGeminiModel.adapter = geminiAdapter
         val gIdx = AppConfig.GEMINI_MODELS.indexOf(config.geminiModel)
         if (gIdx >= 0) spGeminiModel.setSelection(gIdx)
+
+        val asrAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            AppConfig.ASR_PROVIDER_LABELS
+        )
+        spAsrProvider.adapter = asrAdapter
+        val asrIdx = AppConfig.ASR_PROVIDER_ORDER.indexOf(config.asrProvider).coerceAtLeast(0)
+        spAsrProvider.setSelection(asrIdx)
+
+        val bundled = LocalSenseVoiceRecognizer(applicationContext).isModelBundled()
+        tvAsrStatus.text = if (bundled) {
+            "状态：已内置 SenseVoice INT8 离线模型，无需 Groq Key 即可本地语音转写。"
+        } else {
+            "状态：当前包未内置离线模型，将回退至 Groq Whisper。"
+        }
 
         val whisperAdapter = ArrayAdapter(
             this,
@@ -168,6 +188,9 @@ class SettingsActivity : AppCompatActivity() {
         config.geminiApiKey = etGeminiKey.text.toString().trim()
         config.geminiModel = spGeminiModel.selectedItem.toString()
         config.apiKey = etApiKey.text.toString().trim()
+        config.asrProvider = AppConfig.ASR_PROVIDER_ORDER.getOrElse(spAsrProvider.selectedItemPosition) {
+            AppConfig.ASR_PROVIDER_AUTO
+        }
         config.whisperModel = spWhisperModel.selectedItem.toString()
         config.translationModel = spTranslationModel.selectedItem.toString()
         config.includeOriginal = cbIncludeOriginal.isChecked
