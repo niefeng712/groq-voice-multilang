@@ -58,6 +58,7 @@ class _SignalBridge(QObject):
     translate_ok = Signal(str, dict)
     translate_error = Signal(str, bool)
     inject_done = Signal(bool, str)
+    capture_done = Signal(str, bool)  # (captured_text, replace_all)
     update_checked = Signal(object, str)  # (ReleaseInfo | None, error_msg)
     update_downloaded = Signal(str, str)  # (exe_path, error_msg)
 
@@ -77,6 +78,7 @@ class VoiceTranslatorApp:
         self._bridge = _SignalBridge()
         self._settings_open = False
         self._update_busy = False
+        self._replace_all_on_inject = False
         self._request_seq = 0
         self._seq_lock = threading.Lock()
 
@@ -103,6 +105,12 @@ class VoiceTranslatorApp:
 
         self._register_hotkey()
         self._tray.show()
+
+        # Track the last real external window so even clicking the tray icon pastes back accurately.
+        self._fg_timer = QTimer(self._qt_app)
+        self._fg_timer.setInterval(250)
+        self._fg_timer.timeout.connect(self._poll_foreground_window)
+        self._fg_timer.start()
 
         if not self._config_mgr.config.has_api_key():
             QTimer.singleShot(250, lambda: self.open_settings(first_run=True))
@@ -148,6 +156,7 @@ class VoiceTranslatorApp:
         self._bridge.translate_ok.connect(self._on_translate_ok)
         self._bridge.translate_error.connect(self._on_api_error)
         self._bridge.inject_done.connect(self._on_inject_done)
+        self._bridge.capture_done.connect(self._on_capture_done)
         self._bridge.update_checked.connect(self._on_update_checked)
         self._bridge.update_downloaded.connect(self._on_update_downloaded)
 
@@ -189,6 +198,10 @@ class VoiceTranslatorApp:
         ):
             self.open_panel()
 
+    def _poll_foreground_window(self) -> None:
+        if not self._window.isVisible() and not self._settings_open:
+            self._injector.capture_foreground_window()
+
     def _capture_target_if_needed(self) -> None:
         if not self._window.isVisible():
             self._injector.capture_foreground_window()
@@ -211,17 +224,42 @@ class VoiceTranslatorApp:
         if self._settings_open:
             return
         cfg = self._config_mgr.config
+        if not cfg.hotkey_auto_record:
+            if self._recorder.is_recording:
+                self._stop_recording_and_process()
+                return
+            # Record active website/app HWND BEFORE showing our floating window.
+            if not self._window.isVisible():
+                hwnd = self._injector.capture_foreground_window()
+                if cfg.hotkey_auto_capture and hwnd:
+                    def _capture_worker() -> None:
+                        text, replace_all = self._injector.capture_input_text(hwnd)
+                        self._bridge.capture_done.emit(text, replace_all)
+
+                    threading.Thread(target=_capture_worker, daemon=True).start()
+                    return
+            self._replace_all_on_inject = False
+            self.open_panel()
+            return
         if cfg.hotkey_mode == "hold":
             if not self._recorder.is_recording:
                 self._start_recording()
         else:
             self.toggle_recording()
 
+    def _on_capture_done(self, text: str, replace_all: bool) -> None:
+        self._replace_all_on_inject = bool(text) and bool(replace_all)
+        self.open_panel()
+        if text:
+            self._window.set_source_text(text)
+            if self._config_mgr.config.has_api_key():
+                self._start_translation(text)
+
     def _on_hotkey_released(self) -> None:
         if self._settings_open:
             return
         cfg = self._config_mgr.config
-        if cfg.hotkey_mode == "hold" and self._recorder.is_recording:
+        if cfg.hotkey_auto_record and cfg.hotkey_mode == "hold" and self._recorder.is_recording:
             self._stop_recording_and_process()
 
     def toggle_recording(self) -> None:
@@ -377,6 +415,14 @@ class VoiceTranslatorApp:
         cfg = self._config_mgr.config
         self._window.set_config_flags(cfg.auto_enter, cfg.include_original)
         self._window.populate_translations(source, cfg.languages, translations)
+        target = self._injector.target_title or "上一个窗口"
+        short_target = target if len(target) <= 18 else target[:17] + "…"
+        after_hint = "并自动按回车" if cfg.auto_enter else "然后直接按回车发送"
+        action_word = "替换" if self._replace_all_on_inject else "填入"
+        self._window.show_banner(
+            f"已翻译完成！按 1–9 / F1–F12 或点卡片{action_word}「{short_target}」{after_hint}（0 原中文）",
+            kind="info",
+        )
 
     def _on_api_error(self, message: str, show_settings: bool) -> None:
         self._window.set_busy_status(None)
@@ -385,6 +431,8 @@ class VoiceTranslatorApp:
     def _on_text_selected(self, lang_code: str, text: str) -> None:
         del lang_code
         cfg = self._config_mgr.config
+        replace_all = self._replace_all_on_inject
+        self._replace_all_on_inject = False
         # Hide floating window BEFORE restoring focus to target HWND.
         self._window.hide()
         QApplication.processEvents()
@@ -395,6 +443,7 @@ class VoiceTranslatorApp:
                 auto_enter=cfg.auto_enter,
                 restore_clipboard=cfg.restore_clipboard,
                 restore_delay_ms=cfg.restore_clipboard_delay_ms,
+                replace_all=replace_all,
             )
             self._bridge.inject_done.emit(ok, msg)
 
@@ -421,16 +470,29 @@ class VoiceTranslatorApp:
             self._config_mgr.save()
         except Exception:
             self._logger.exception("Failed saving auto_enter preference")
+        if enabled:
+            self._window.show_banner("已开启：选中语种填入原窗口后会自动按回车发送。", kind="info")
+        else:
+            self._window.show_banner("已关闭：选中语种仅填入原窗口，由你手动按回车发送。", kind="info")
 
     def open_settings(self, first_run: bool = False) -> None:
         if self._settings_open:
             return
         self._settings_open = True
+        was_visible = self._window.isVisible()
         try:
             if self._recorder.is_recording:
                 self.cancel_recording()
+            # Hide the always-on-top floating window so Settings is never obscured behind it.
+            if was_visible:
+                self._window.hide()
+                QApplication.processEvents()
+
             dialog = SettingsDialog(self._config_mgr.config, first_run=first_run)
             dialog.update_check_requested.connect(lambda: self.check_for_updates(silent_if_latest=False))
+            dialog.show()
+            dialog.raise_()
+            dialog.activateWindow()
             if dialog.exec() == SettingsDialog.DialogCode.Accepted and dialog.result_config is not None:
                 self._config_mgr.save(dialog.result_config)
                 cfg = self._config_mgr.config
@@ -445,6 +507,8 @@ class VoiceTranslatorApp:
                 )
         finally:
             self._settings_open = False
+            if was_visible:
+                self._window.show_centered(self._injector.target_title)
 
     def check_for_updates(self, silent_if_latest: bool = False) -> None:
         if self._update_busy:

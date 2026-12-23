@@ -250,7 +250,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setIdleUi() {
-        tvStatus.text = "准备就绪"
+        tvStatus.text = "待机（点「开始录音」才开麦克风）"
         btnRecord.isEnabled = true
         btnTranslate.isEnabled = true
     }
@@ -258,7 +258,7 @@ class MainActivity : AppCompatActivity() {
     private fun copyToClipboard(entry: TranslationEntry) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         clipboard.setPrimaryClip(ClipData.newPlainText(entry.code, entry.text))
-        Toast.makeText(this, "已复制 ${entry.label}", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "已复制 ${entry.label}，切回输入框粘贴即可", Toast.LENGTH_SHORT).show()
     }
 
     private fun shareText(entry: TranslationEntry) {

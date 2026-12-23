@@ -84,7 +84,7 @@ export default function App() {
   const [autoEnter, setAutoEnter] = useState(false);
   const [includeOriginal, setIncludeOriginal] = useState(true);
   const [restoreClipboard, setRestoreClipboard] = useState(true);
-  const [restoreDelayMs, setRestoreDelayMs] = useState(300);
+  const [restoreDelayMs, setRestoreDelayMs] = useState(600);
   const [hotkey, setHotkey] = useState('Alt+Space');
   const [hotkeyMode, setHotkeyMode] = useState<'toggle' | 'hold'>('toggle');
   const [whisperModel, setWhisperModel] = useState('whisper-large-v3-turbo');
@@ -110,6 +110,8 @@ export default function App() {
         translation_model: translationModel,
         hotkey,
         hotkey_mode: hotkeyMode,
+        hotkey_auto_record: false,
+        hotkey_auto_capture: true,
         include_original: includeOriginal,
         auto_enter: autoEnter,
         restore_clipboard: restoreClipboard,
@@ -343,7 +345,9 @@ export default function App() {
                   {/* Scrollable Language Cards */}
                   <div className="max-h-[420px] space-y-2 overflow-y-auto pr-1">
                     {enabledLanguages.map((lang, idx) => {
-                      const shortcut = idx < 9 ? String(idx + 1) : '·';
+                      const num = idx + 1;
+                      const shortcut = String(num);
+                      const fHint = num >= 10 && num <= 12 ? `F${num}` : '';
                       const text =
                         sourceText.trim() === SAMPLE_SOURCE
                           ? SAMPLE_TRANSLATIONS[lang.code] ?? `[${lang.name} 译文] ${sourceText}`
@@ -357,13 +361,16 @@ export default function App() {
                           onClick={() => handleSelectCard(lang.code, lang.name, text)}
                           className="flex w-full items-start gap-3 rounded-lg border border-slate-800 bg-[#171e2b] px-3 py-2.5 text-left transition-colors hover:border-teal-500/80 hover:bg-[#1e2838] cursor-pointer"
                         >
-                          <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded border border-slate-700 bg-[#0d121a] font-mono text-[11px] font-semibold tabular-nums text-teal-300">
+                          <span className="flex h-5 min-w-[26px] shrink-0 items-center justify-center rounded border border-slate-700 bg-[#0d121a] px-1 font-mono text-[11px] font-semibold tabular-nums text-teal-300">
                             {shortcut}
                           </span>
                           <span className="min-w-0 flex-1">
-                            <span className="mb-1 flex items-center gap-1.5 text-[11px]">
-                              <span className="font-medium text-slate-300">{lang.name}</span>
-                              <span className="text-slate-500">· {lang.native_name}</span>
+                            <span className="mb-1 flex items-center justify-between gap-2 text-[11px]">
+                              <span className="flex items-center gap-1.5">
+                                <span className="font-medium text-slate-300">{lang.name}</span>
+                                <span className="text-slate-500">· {lang.native_name}</span>
+                              </span>
+                              {fHint && <span className="font-mono text-[10px] text-slate-500">{fHint}</span>}
                             </span>
                             <span
                               dir={lang.code === 'ar' ? 'rtl' : 'ltr'}

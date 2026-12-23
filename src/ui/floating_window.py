@@ -36,6 +36,7 @@ class _TranslationCard(QFrame):
         native_name: str,
         text: str,
         is_original: bool = False,
+        key_hint: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -53,7 +54,7 @@ class _TranslationCard(QFrame):
         badge.setObjectName("KeyBadge")
         badge.setProperty("original", "true" if is_original else "false")
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        badge.setFixedSize(22, 22)
+        badge.setFixedSize(28, 22)
         layout.addWidget(badge, 0, Qt.AlignmentFlag.AlignTop)
 
         body = QVBoxLayout()
@@ -73,6 +74,10 @@ class _TranslationCard(QFrame):
             code_lbl.setObjectName("LangCode")
             meta.addWidget(code_lbl)
         meta.addStretch(1)
+        if key_hint:
+            hint_lbl = QLabel(key_hint)
+            hint_lbl.setObjectName("LangCode")
+            meta.addWidget(hint_lbl)
         body.addLayout(meta)
 
         text_lbl = QLabel(text)
@@ -188,7 +193,7 @@ class FloatingWindow(QWidget):
         rec_layout.setContentsMargins(10, 8, 10, 8)
         rec_layout.setSpacing(8)
 
-        self.record_status = QLabel("准备就绪")
+        self.record_status = QLabel("待机（按需要点右侧「开始录音」）")
         self.record_status.setObjectName("RecordStatus")
         rec_layout.addWidget(self.record_status)
 
@@ -242,7 +247,7 @@ class FloatingWindow(QWidget):
         self.btn_clear.clicked.connect(self._clear_all)
         action_row.addWidget(self.btn_clear)
 
-        self.btn_translate = QPushButton("翻译为多语言")
+        self.btn_translate = QPushButton("翻译为多语言 (Ctrl+Enter)")
         self.btn_translate.setObjectName("PrimaryBtn")
         self.btn_translate.clicked.connect(self._emit_translate)
         action_row.addWidget(self.btn_translate)
@@ -304,7 +309,7 @@ class FloatingWindow(QWidget):
 
         footer_layout.addStretch(1)
 
-        footer_hint = QLabel("1-9 快选 · 0 原文 · Esc 关闭")
+        footer_hint = QLabel("1-9 / F1-F12 快选 · 0 原文 · Esc 关闭")
         footer_hint.setObjectName("FooterHint")
         footer_layout.addWidget(footer_hint)
 
@@ -381,7 +386,7 @@ class FloatingWindow(QWidget):
         else:
             self._timer.stop()
             self.level_meter.setValue(0)
-            self.record_status.setText("准备就绪")
+            self.record_status.setText("待机（按需要点右侧「开始录音」）")
             self.btn_record.setObjectName("PrimaryBtn")
             self.btn_record.setText("开始录音")
             self.btn_cancel_rec.setVisible(False)
@@ -400,7 +405,7 @@ class FloatingWindow(QWidget):
             self.btn_translate.setEnabled(False)
             self.btn_record.setEnabled(False)
         else:
-            self.record_status.setText("正在录音…" if self._is_recording else "准备就绪")
+            self.record_status.setText("正在录音…" if self._is_recording else "待机（按需要点右侧「开始录音」）")
             self.btn_translate.setEnabled(not self._is_recording)
             self.btn_record.setEnabled(True)
 
@@ -452,9 +457,14 @@ class FloatingWindow(QWidget):
             if not translated:
                 continue
 
-            key_label = str(card_index) if card_index <= 9 else "·"
-            if card_index <= 9:
+            key_label = str(card_index)
+            key_hint = ""
+            if 1 <= card_index <= 9:
                 self._quick_picks[str(card_index)] = (code, translated)
+                self._quick_picks[f"F{card_index}"] = (code, translated)
+            elif 10 <= card_index <= 12:
+                self._quick_picks[f"F{card_index}"] = (code, translated)
+                key_hint = f"F{card_index}"
 
             card = _TranslationCard(
                 index_label=key_label,
@@ -463,6 +473,7 @@ class FloatingWindow(QWidget):
                 native_name=lang.native_name,
                 text=translated,
                 is_original=False,
+                key_hint=key_hint,
             )
             card.clicked.connect(self.text_selected.emit)
             self.cards_layout.addWidget(card)
@@ -477,21 +488,48 @@ class FloatingWindow(QWidget):
                 native_name="原文",
                 text=self._current_source_text,
                 is_original=True,
+                key_hint="0",
             )
             orig_card.clicked.connect(self.text_selected.emit)
             self.cards_layout.addWidget(orig_card)
 
         self.cards_layout.addStretch(1)
-        # Move focus to the floating window so pressing 1-9 picks a card immediately.
-        self.setFocus(Qt.FocusReason.OtherFocusReason)
+        # Clear focus from the editor so pressing 1-9 / F1-F12 immediately picks & replaces in target app.
+        self.source_editor.clearFocus()
+        self.activateWindow()
+        self.setFocus(Qt.FocusReason.ShortcutFocusReason)
+
+    def _try_trigger_digit(self, key: int) -> bool:
+        if Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
+            digit = str(key - Qt.Key.Key_0)
+            if digit in self._quick_picks:
+                code, text = self._quick_picks[digit]
+                self.text_selected.emit(code, text)
+                return True
+        if Qt.Key.Key_F1 <= key <= Qt.Key.Key_F12:
+            fk = f"F{key - Qt.Key.Key_F1 + 1}"
+            if fk in self._quick_picks:
+                code, text = self._quick_picks[fk]
+                self.text_selected.emit(code, text)
+                return True
+        return False
 
     def eventFilter(self, watched, event) -> bool:  # type: ignore[no-untyped-def]
         if watched is self.source_editor and event.type() == event.Type.KeyPress:
             key_event: QKeyEvent = event
+            mods = key_event.modifiers()
             if key_event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and (
-                key_event.modifiers() & Qt.KeyboardModifier.ControlModifier
+                mods & Qt.KeyboardModifier.ControlModifier
             ):
                 self._emit_translate()
+                return True
+            if Qt.Key.Key_F1 <= key_event.key() <= Qt.Key.Key_F12 and self._try_trigger_digit(
+                key_event.key()
+            ):
+                return True
+            if (mods & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ControlModifier)) and self._try_trigger_digit(
+                key_event.key()
+            ):
                 return True
             if key_event.key() == Qt.Key.Key_Escape:
                 self.hide_and_dismiss()
@@ -504,24 +542,18 @@ class FloatingWindow(QWidget):
             self.hide_and_dismiss()
             return
 
-        # Digit shortcuts 1-9 and 0 when not typing inside the editor.
-        if not self.source_editor.hasFocus():
-            digit = None
-            if Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
-                digit = str(key - Qt.Key.Key_0)
-            if digit is not None and digit in self._quick_picks:
-                code, text = self._quick_picks[digit]
-                self.text_selected.emit(code, text)
-                return
+        # Function keys F1-F12 always trigger cards 1-12 directly.
+        if Qt.Key.Key_F1 <= key <= Qt.Key.Key_F12 and self._try_trigger_digit(key):
+            return
 
-        # Alt+1..9 / Alt+0 works even while the editor is focused.
-        if event.modifiers() & Qt.KeyboardModifier.AltModifier:
-            if Qt.Key.Key_0 <= key <= Qt.Key.Key_9:
-                digit = str(key - Qt.Key.Key_0)
-                if digit in self._quick_picks:
-                    code, text = self._quick_picks[digit]
-                    self.text_selected.emit(code, text)
-                    return
+        # Digit shortcuts 1-9 and 0 when not typing inside the editor.
+        if not self.source_editor.hasFocus() and self._try_trigger_digit(key):
+            return
+
+        # Alt+1..9 or Ctrl+1..9 works even while the editor is focused.
+        if event.modifiers() & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ControlModifier):
+            if self._try_trigger_digit(key):
+                return
 
         super().keyPressEvent(event)
 

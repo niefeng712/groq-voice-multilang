@@ -123,7 +123,13 @@ class SettingsDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle("设置 · Groq 语音多语言")
         self.setWindowIcon(create_app_icon(False))
-        self.resize(580, 520)
+        self.setWindowFlags(
+            self.windowFlags()
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.Dialog
+        )
+        self.setWindowModality(Qt.WindowModality.ApplicationModal)
+        self.resize(580, 540)
         self.setStyleSheet(SETTINGS_DIALOG_QSS)
 
         self._config = config
@@ -137,6 +143,11 @@ class SettingsDialog(QDialog):
     @property
     def result_config(self) -> AppConfig | None:
         return self._result_config
+
+    def showEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        super().showEvent(event)
+        self.raise_()
+        self.activateWindow()
 
     def _build_ui(self, first_run: bool) -> None:
         root = QVBoxLayout(self)
@@ -159,7 +170,7 @@ class SettingsDialog(QDialog):
         self.tabs.addTab(self._build_languages_tab(), "目标语言")
         root.addWidget(self.tabs, 1)
 
-        path_note = QLabel(f"本地配置文件：{get_config_path()}")
+        path_note = QLabel(f"便携配置文件（位于 EXE 同目录，可随文件夹打包携带）：{get_config_path()}")
         path_note.setObjectName("SectionNote")
         path_note.setWordWrap(True)
         root.addWidget(path_note)
@@ -259,6 +270,12 @@ class SettingsDialog(QDialog):
         self.mode_combo.addItem("按住说话，松开结束录音", "hold")
         layout.addRow("触发模式：", self.mode_combo)
 
+        self.hotkey_auto_capture_cb = QCheckBox("按下全局快捷键时自动抓取当前输入框中文并立即翻译（推荐开启）")
+        layout.addRow("", self.hotkey_auto_capture_cb)
+
+        self.hotkey_auto_record_cb = QCheckBox("按下全局快捷键时自动开启麦克风录音（默认关闭，仅打开面板）")
+        layout.addRow("", self.hotkey_auto_record_cb)
+
         self.include_orig_cb = QCheckBox("在翻译列表中保留「填入原中文」选项（快捷键 0）")
         layout.addRow("", self.include_orig_cb)
 
@@ -357,6 +374,8 @@ class SettingsDialog(QDialog):
         self.hotkey_edit.setText(cfg.hotkey)
         idx = self.mode_combo.findData(cfg.hotkey_mode)
         self.mode_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.hotkey_auto_capture_cb.setChecked(cfg.hotkey_auto_capture)
+        self.hotkey_auto_record_cb.setChecked(cfg.hotkey_auto_record)
         self.include_orig_cb.setChecked(cfg.include_original)
         self.auto_enter_cb.setChecked(cfg.auto_enter)
         self.restore_clip_cb.setChecked(cfg.restore_clipboard)
@@ -513,6 +532,8 @@ class SettingsDialog(QDialog):
             translation_model=self.translation_combo.currentText().strip() or "openai/gpt-oss-20b",
             hotkey=hotkey_clean,
             hotkey_mode=str(self.mode_combo.currentData() or "toggle"),
+            hotkey_auto_record=self.hotkey_auto_record_cb.isChecked(),
+            hotkey_auto_capture=self.hotkey_auto_capture_cb.isChecked(),
             include_original=self.include_orig_cb.isChecked(),
             auto_enter=self.auto_enter_cb.isChecked(),
             restore_clipboard=self.restore_clip_cb.isChecked(),

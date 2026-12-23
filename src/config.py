@@ -52,10 +52,12 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "translation_model": "openai/gpt-oss-20b",
     "hotkey": "Alt+Space",
     "hotkey_mode": "toggle",  # "toggle" | "hold"
+    "hotkey_auto_record": False,  # Default OFF: hotkey opens panel without turning on mic
+    "hotkey_auto_capture": True,  # Default ON: hotkey grabs Chinese text from active input box & translates
     "include_original": True,
     "auto_enter": False,
     "restore_clipboard": True,
-    "restore_clipboard_delay_ms": 300,
+    "restore_clipboard_delay_ms": 600,
     "audio_device": None,
     "audio_sample_rate": 16000,
     "max_record_seconds": 120,
@@ -64,22 +66,49 @@ DEFAULT_CONFIG: dict[str, Any] = {
 }
 
 
-def get_config_dir() -> Path:
-    """Return OS-appropriate persistent config directory and ensure it exists."""
+def _get_fallback_appdata_dir() -> Path:
     if sys.platform == "win32":
         appdata = os.environ.get("APPDATA")
         base = Path(appdata) if appdata else Path.home() / "AppData" / "Roaming"
     else:
         xdg = os.environ.get("XDG_CONFIG_HOME")
         base = Path(xdg) if xdg else Path.home() / ".config"
+    return base / APP_DIR_NAME
 
-    config_dir = base / APP_DIR_NAME
-    config_dir.mkdir(parents=True, exist_ok=True)
-    return config_dir
+
+def _is_dir_writable(directory: Path) -> bool:
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        probe = directory / ".write_probe.tmp"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return True
+    except OSError:
+        return False
+
+
+def get_config_dir() -> Path:
+    """Return portable config directory (next to EXE when frozen), with %APPDATA% fallback."""
+    if getattr(sys, "frozen", False):
+        exe_dir = Path(sys.executable).resolve().parent
+        if _is_dir_writable(exe_dir):
+            return exe_dir
+    else:
+        repo_dir = Path(__file__).resolve().parent.parent
+        if _is_dir_writable(repo_dir):
+            return repo_dir
+
+    fallback = _get_fallback_appdata_dir()
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
 
 
 def get_config_path() -> Path:
     return get_config_dir() / "config.json"
+
+
+def get_legacy_config_path() -> Path:
+    return _get_fallback_appdata_dir() / "config.json"
 
 
 def get_log_path() -> Path:
@@ -120,10 +149,12 @@ class AppConfig:
     translation_model: str = "openai/gpt-oss-20b"
     hotkey: str = "Alt+Space"
     hotkey_mode: str = "toggle"
+    hotkey_auto_record: bool = False
+    hotkey_auto_capture: bool = True
     include_original: bool = True
     auto_enter: bool = False
     restore_clipboard: bool = True
-    restore_clipboard_delay_ms: int = 300
+    restore_clipboard_delay_ms: int = 600
     audio_device: str | None = None
     audio_sample_rate: int = 16000
     max_record_seconds: int = 120
@@ -153,6 +184,8 @@ class AppConfig:
             "translation_model": self.translation_model.strip() or "openai/gpt-oss-20b",
             "hotkey": self.hotkey.strip() or "Alt+Space",
             "hotkey_mode": self.hotkey_mode if self.hotkey_mode in ("toggle", "hold") else "toggle",
+            "hotkey_auto_record": bool(self.hotkey_auto_record),
+            "hotkey_auto_capture": bool(self.hotkey_auto_capture),
             "include_original": bool(self.include_original),
             "auto_enter": bool(self.auto_enter),
             "restore_clipboard": bool(self.restore_clipboard),
@@ -186,9 +219,9 @@ class AppConfig:
             languages = [LanguageItem(**item) for item in DEFAULT_LANGUAGES]
 
         try:
-            delay_ms = max(0, min(5000, int(data.get("restore_clipboard_delay_ms", 300))))
+            delay_ms = max(0, min(5000, int(data.get("restore_clipboard_delay_ms", 600))))
         except (TypeError, ValueError):
-            delay_ms = 300
+            delay_ms = 600
 
         try:
             sample_rate = int(data.get("audio_sample_rate", 16000))
@@ -219,6 +252,8 @@ class AppConfig:
             translation_model=str(data.get("translation_model", "openai/gpt-oss-20b")).strip() or "openai/gpt-oss-20b",
             hotkey=str(data.get("hotkey", "Alt+Space")).strip() or "Alt+Space",
             hotkey_mode=mode,
+            hotkey_auto_record=bool(data.get("hotkey_auto_record", False)),
+            hotkey_auto_capture=bool(data.get("hotkey_auto_capture", True)),
             include_original=bool(data.get("include_original", True)),
             auto_enter=bool(data.get("auto_enter", False)),
             restore_clipboard=bool(data.get("restore_clipboard", True)),
@@ -236,16 +271,24 @@ class ConfigManager:
 
     def __init__(self, path: Path | None = None) -> None:
         self._lock = threading.RLock()
+        self._using_custom_path = path is not None
         self.path = path or get_config_path()
         self.config = self.load()
 
     def load(self) -> AppConfig:
         with self._lock:
-            if not self.path.exists():
-                self.config = AppConfig.from_dict(None)
-                return self.config
+            target = self.path
+            if not target.exists():
+                # One-time migration fallback from legacy %APPDATA% path when using default portable path.
+                if not self._using_custom_path:
+                    legacy = get_legacy_config_path()
+                    if legacy != target and legacy.exists():
+                        target = legacy
+                if not target.exists():
+                    self.config = AppConfig.from_dict(None)
+                    return self.config
             try:
-                content = self.path.read_text(encoding="utf-8")
+                content = target.read_text(encoding="utf-8")
                 raw = json.loads(content)
                 self.config = AppConfig.from_dict(raw)
             except (OSError, json.JSONDecodeError):

@@ -108,7 +108,7 @@ jobs:
             --hidden-import pywintypes `
             src/main.py
 
-      - name: Verify executable and generate checksum
+      - name: Verify executable, create portable zip, and generate checksums
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
@@ -119,16 +119,30 @@ jobs:
           }
           $sizeMB = [math]::Round((Get-Item $exePath).Length / 1MB, 2)
           Write-Host "Built $exePath ($sizeMB MB)"
-          $hash = (Get-FileHash $exePath -Algorithm SHA256).Hash
-          "$hash  $exeName" | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
+
+          # Build portable zip containing EXE + config template + README
+          $zipDir = "dist/portable_pkg/groq-voice-multilang-v$ver"
+          $zipName = "groq-voice-multilang-v$ver-windows-portable.zip"
+          $zipPath = "dist/$zipName"
+          New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
+          Copy-Item $exePath "$zipDir/$exeName"
+          Copy-Item "config.example.json" "$zipDir/config.example.json"
+          Copy-Item "README.md" "$zipDir/README.md"
+          if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
+          Compress-Archive -Path $zipDir -DestinationPath $zipPath -CompressionLevel Optimal
+
+          $exeHash = (Get-FileHash $exePath -Algorithm SHA256).Hash
+          $zipHash = (Get-FileHash $zipPath -Algorithm SHA256).Hash
+          @("$exeHash  $exeName", "$zipHash  $zipName") | Set-Content -Path "dist/SHA256SUMS.txt" -Encoding UTF8
           Get-Content "dist/SHA256SUMS.txt"
 
-      - name: Upload EXE artifact
+      - name: Upload EXE and portable ZIP artifact
         uses: actions/upload-artifact@v4
         with:
           name: groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-exe
           path: |
             dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe
+            dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip
             dist/SHA256SUMS.txt
             config.example.json
           if-no-files-found: error
@@ -151,11 +165,14 @@ jobs:
           make_latest: "true"
           generate_release_notes: true
           body: |
-            ### Windows 单文件桌面版 `v${{ steps.ver.outputs.version }}`
-            - 文件：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe`
-            - 版本序列：独立于 Android APK，按 `v0.0.1 → ... → v0.0.9 → v0.1.0 → ... → v0.9.9 → v1.0.0` 自动递增。
-            - 客户端内更新：旧版 Windows EXE 可直接点击托盘「检查更新」或设置页「检查 EXE 更新」一键升级。
+            ### Windows 桌面版 `v${{ steps.ver.outputs.version }}`
+            - 单文件：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe`
+            - 便携压缩包：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip`（含 `config.example.json` 与中文说明，解压即可携带使用）
+            - 配置位置：直接存放在 **EXE 同目录 `config.json`**（若目录只读则回退至 `%APPDATA%`）。
+            - 快捷键行为：默认按下 `Alt+Space` **仅打开面板、不自动开启麦克风**；点击「开始录音」才录音。
+            - 回填操作：翻译完成后直接按 `1`～`9`（或点击卡片）立即填入原输入框，`0` 填原中文。
           files: |
             dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe
+            dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip
             dist/SHA256SUMS.txt
             config.example.json

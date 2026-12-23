@@ -24,10 +24,12 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.translation_model, "openai/gpt-oss-20b")
         self.assertEqual(cfg.hotkey, "Alt+Space")
         self.assertEqual(cfg.hotkey_mode, "toggle")
+        self.assertFalse(cfg.hotkey_auto_record)
+        self.assertTrue(cfg.hotkey_auto_capture)
         self.assertFalse(cfg.auto_enter)
         self.assertTrue(cfg.include_original)
         self.assertTrue(cfg.restore_clipboard)
-        self.assertEqual(cfg.restore_clipboard_delay_ms, 300)
+        self.assertEqual(cfg.restore_clipboard_delay_ms, 600)
         self.assertEqual(len(cfg.languages), 12)
         expected_codes = {"en", "ja", "ko", "fr", "de", "es", "pt", "ru", "ar", "it", "th", "vi"}
         self.assertEqual({lang.code for lang in cfg.languages}, expected_codes)
