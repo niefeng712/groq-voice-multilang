@@ -115,6 +115,26 @@ QPushButton#SecondaryBtn:hover {
     border-color: #475569;
 }
 
+QComboBox#ProviderCombo {
+    background-color: #0c1017;
+    color: #e2e8f0;
+    border: 1px solid #2b384b;
+    border-radius: 6px;
+    padding: 3px 8px;
+    font-size: 11px;
+    min-width: 96px;
+}
+QComboBox#ProviderCombo:focus, QComboBox#ProviderCombo:hover {
+    border-color: #14b8a6;
+}
+QComboBox#ProviderCombo QAbstractItemView {
+    background-color: #151b26;
+    color: #f1f5f9;
+    selection-background-color: #0f766e;
+    border: 1px solid #2b384b;
+    font-size: 11px;
+}
+
 QPlainTextEdit#SourceEditor {
     background-color: #0c1017;
     color: #f1f5f9;

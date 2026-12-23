@@ -1,57 +1,53 @@
-# groq-voice-multilang
+# 文本语音多语言（Windows EXE & Android APK）
 
-系统级 Windows 桌面工具：**中文语音 / 文本输入 → 单次多语言批量翻译选择器 → 一键回填当前窗口**。
+系统级桌面与移动端工具：**中文文本 / 语音输入 → 多服务批量翻译选择器 → 一键替换回原输入框**。
 
-兼容所有浏览器网页（Gemini、ChatGPT、Claude 等）和任意桌面软件（微信、Discord、VS Code、Office 等），无需安装浏览器插件、油猴脚本或逐个域名授权麦克风权限。
+兼容所有浏览器网页（Gemini、ChatGPT、Claude、搜索栏等）和任意桌面软件（微信、Discord、VS Code、Office 等），无需安装浏览器插件或逐个域名授权麦克风权限。
 
 ## 核心特性
 
-1. **常驻系统托盘**：后台轻量化运行，托盘菜单包含「打开面板」「开始 / 结束录音」「设置」「退出」。
-2. **全局快捷键触发**：默认 `Alt+Space`（可在设置中修改或录制新组合键）：
-   - **默认仅打开面板、不自动开启麦克风**，点击「开始录音」或托盘菜单「开始 / 结束录音」才会录音；
-   - 如需按快捷键立即录音，可在「设置 → 快捷键与回填」中开启「按下全局快捷键时自动开启麦克风录音」；
-   - 弹窗内自带可编辑文本框，直接输入或修改中文，按 `Ctrl+Enter` 批量翻译。
-3. **Groq Whisper 语音转中文**：
-   - 调用 `POST https://api.groq.com/openai/v1/audio/transcriptions`
-   - 默认模型：`whisper-large-v3-turbo`（语言固定 `zh`）。
-4. **单次多语言批量翻译（Groq LLM）**：
-   - 调用 `POST https://api.groq.com/openai/v1/chat/completions`
-   - 默认模型：`openai/gpt-oss-20b`（设置中可切换 `openai/gpt-oss-120b` 或 `qwen/qwen3.8-27b`，也支持手动输入新模型 ID）；
-   - 使用 `response_format: { "type": "json_object" }`，**单次请求**返回全部目标语言 JSON；
-   - 默认内置 12 语种（支持增删、启用/禁用、调整排序）：
-     英语 (`en`)、日语 (`ja`)、韩语 (`ko`)、法语 (`fr`)、德语 (`de`)、西班牙语 (`es`)、葡萄牙语 (`pt`)、俄语 (`ru`)、阿拉伯语 (`ar`)、意大利语 (`it`)、泰语 (`th`)、越南语 (`vi`)。
-5. **置顶悬浮选择窗**：
-   - 展示实时录音电平条、可编辑中文原文及多语言译文卡片；
-   - 点击卡片，或直接按数字键 `1`～`9`（编辑框聚焦时可用 `Alt+1`～`Alt+9`）即可选中回填；
-   - 保留「填入原中文」选项（快捷键 `0`）；
-   - 底部提供「填入后自动按回车发送」开关（默认关闭）。
-6. **通用窗口回填机制**：
-   - 弹窗出现前记录当前焦点窗口句柄（Windows `HWND`）；
-   - 选中后先隐藏浮窗 → 通过 `AttachThreadInput` 恢复原窗口焦点 → 释放残留修饰键 → 写入剪贴板并模拟 `Ctrl+V`；
-   - 默认延时 `300ms` 自动恢复用户原本的剪贴板文本（若期间用户新复制了内容则不覆盖）。
-7. **安全与本地配置**：
-   - 仓库不包含任何 API Key，仅提供 `config.example.json`；
-   - `config.json`、`.env`、`dist/`、`build/`、`*.spec`、`*.log` 均已加入 `.gitignore`；
-   - 首次启动若未检测到 Key，自动弹出设置窗口提示填写（也支持环境变量 `GROQ_API_KEY`）。
+1. **多服务翻译（默认免费免 Key）**：
+   - **Google 免费（默认）**：无需任何 API Key，安装即用；
+   - **微软免费（Edge）**：无需 API Key，单次批量请求多语种；
+   - **Gemini API（可选）**：填写 Gemini API Key，默认 `gemini-2.5-flash` 单次 JSON 批量翻译；
+   - **Groq API（可选）**：填写 Groq API Key（`gsk_...`），支持 `openai/gpt-oss-20b` / `openai/gpt-oss-120b` / `qwen/qwen3.8-27b` 批量翻译及 Whisper 语音转写。
+   - 主浮窗内自带下拉框，可随时一键切换翻译服务；Windows 与 Android 双端同步支持。
+2. **克制无打扰的窗口与通知体验**：
+   - **彻底移除所有右下角系统托盘弹窗通知**，状态提示仅在窗口内或设置栏内联显示；
+   - **不再强占电脑桌面最前面**：切换浏览器或其他软件时，本软件正常退到后台；仅在本软件内部打开「设置」或提示框时保持在主界面前面，绝不会把弹窗藏到设置窗口后面点不到；
+   - **设置内嵌检查更新**：点击「检查更新」直接把结果与「立即下载更新」按钮显示在设置窗口底部状态条里，无需再弹遮挡弹窗。
+3. **贴近油猴气泡的操作流程（零扩展）**：
+   - 在任意网页或软件输入框打好中文 → 按 `Alt+Space`（默认**不自动开麦克风**）→ 工具自动抓取输入框文字、在鼠标光标附近弹出浮窗并立即翻译 → 直接按 `1`～`9` / `F1`～`F12`（或点击卡片）→ 自动隐藏浮窗并将原输入框中文替换为目标语种。
+   - > 技术说明：浏览器安全沙盒会隔离网页输入框 DOM，不装浏览器扩展的情况下，独立 `.exe` 无法像油猴脚本那样在每次敲击键盘时实时镜像网页文本；使用 `Alt+Space` 自动抓取 + 光标旁弹出 + 数字键覆盖替换是目前零扩展最顺滑的方案。
+4. **默认内置 12 语种（全部显示真实编号 `1`～`12`）**：
+   英语 (`en`)、日语 (`ja`)、韩语 (`ko`)、法语 (`fr`)、德语 (`de`)、西班牙语 (`es`)、葡萄牙语 (`pt`)、俄语 (`ru`)、阿拉伯语 (`ar`)、意大利语 (`it`)、泰语 (`th`)、越南语 (`vi`)。
+   支持增删、启用/禁用、调整排序，并保留「填入原中文」（快捷键 `0`）。
+5. **便携本地配置**：
+   - 打包为 EXE 后，配置与日志默认保存在 **EXE 同目录 `config.json` / `app.log`**（若目录只读则回退到 `%APPDATA%\groq-voice-multilang\`）。
+   - 仓库不包含任何 API Key，仅提供 `config.example.json`。
 
 ## 目录结构
 
 ```text
 groq-voice-multilang/
 ├── .github/workflows/
-│   └── build-windows.yml      # GitHub Actions 自动打包单文件 .exe 并发布 Release
+│   ├── build-windows.yml      # GitHub Actions 自动发布 exe-v*（EXE + 便携 ZIP）
+│   └── build-android.yml      # GitHub Actions 自动发布签名版 apk-v*
+├── android/                   # 原生 Kotlin Android 客户端（多服务翻译 / 快捷磁贴 / APK 内更新）
 ├── scripts/
-│   └── generate_icon.py       # 零依赖生成多尺寸 icon.ico
+│   ├── generate_icon.py       # 零依赖生成多尺寸 icon.ico
+│   └── next_version.py        # 双端独立十进制进位版本号计算
 ├── src/
 │   ├── main.py                # 入口、托盘、单实例锁、信号桥与异步流程编排
-│   ├── config.py              # 本地配置读写（%APPDATA%/groq-voice-multilang/config.json）
-│   ├── groq_client.py         # Whisper 转写与单次 JSON 批量翻译封装
+│   ├── config.py              # 便携 config.json 读写（多服务 / 12 语种）
+│   ├── translator.py          # 统一翻译客户端（Google 免费 / 微软免费 / Gemini / Groq）
+│   ├── groq_client.py         # Groq Whisper 语音转写封装
 │   ├── recorder.py            # sounddevice 内存 PCM16 WAV 录音与电平回调
 │   ├── hotkey.py              # pynput 全局快捷键（切换模式 & 按住说话）
-│   ├── injector.py            # Windows HWND 焦点记录、Ctrl+V 粘贴与剪贴板恢复
+│   ├── injector.py            # Windows HWND 焦点记录、自动抓取、Ctrl+V 替换回填
 │   └── ui/
-│       ├── floating_window.py # 置顶悬浮选择窗
-│       ├── settings_dialog.py # 设置对话框（API/模型/快捷键/语言管理）
+│       ├── floating_window.py # 光标气泡浮窗（无系统置顶、1-9 / F1-F12 快选）
+│       ├── settings_dialog.py # 多服务设置对话框与内嵌检查更新状态栏
 │       ├── icon.py            # QPainter 托盘图标渲染
 │       └── styles.py          # QSS 深色主题样式
 ├── tests/

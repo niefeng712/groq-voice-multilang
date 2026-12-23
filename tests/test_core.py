@@ -19,6 +19,10 @@ from src.recorder import encode_pcm16_wav
 class ConfigTests(unittest.TestCase):
     def test_defaults_include_12_languages_and_safe_flags(self) -> None:
         cfg = AppConfig.from_dict(None)
+        self.assertEqual(cfg.translation_provider, "google_free")
+        self.assertEqual(cfg.gemini_model, "gemini-2.5-flash")
+        self.assertTrue(cfg.popup_near_cursor)
+        self.assertFalse(cfg.active_provider_needs_key())
         self.assertEqual(cfg.whisper_model, "whisper-large-v3-turbo")
         self.assertEqual(cfg.whisper_language, "zh")
         self.assertEqual(cfg.translation_model, "openai/gpt-oss-20b")
@@ -219,6 +223,93 @@ class VersionRolloverAndIsolationTests(unittest.TestCase):
         self.assertEqual(found.tag, "exe-v0.1.0")
         self.assertEqual(found.version, "0.1.0")
         self.assertIsNone(find_latest_exe_release(releases, current_version="0.1.0"))
+
+
+class MultiTranslatorTests(unittest.TestCase):
+    def _sample_langs(self) -> list[LanguageItem]:
+        return [
+            LanguageItem(code="en", name="英语", native_name="English", enabled=True),
+            LanguageItem(code="ja", name="日语", native_name="日本語", enabled=True),
+        ]
+
+    def test_google_free_batch_translation(self) -> None:
+        from src.translator import MultiTranslatorClient
+
+        session = MagicMock()
+
+        def _fake_get(url, params=None, headers=None, timeout=None):  # type: ignore[no-untyped-def]
+            del url, headers, timeout
+            resp = MagicMock(status_code=200)
+            if params and params.get("tl") == "en":
+                resp.json.return_value = [[["Hello", "你好", None, None]]]
+            else:
+                resp.json.return_value = [[["こんにちは", "你好", None, None]]]
+            return resp
+
+        session.get.side_effect = _fake_get
+        client = MultiTranslatorClient(session=session)
+        out = client.translate_batch("google_free", "你好", self._sample_langs())
+        self.assertEqual(out, {"en": "Hello", "ja": "こんにちは"})
+
+    def test_microsoft_free_batch_translation(self) -> None:
+        from src.translator import MultiTranslatorClient
+
+        session = MagicMock()
+        tok_resp = MagicMock(status_code=200, text="mock_jwt_token")
+        session.get.return_value = tok_resp
+        post_resp = MagicMock(status_code=200)
+        post_resp.json.return_value = [
+            {
+                "translations": [
+                    {"to": "en", "text": "Please help me edit"},
+                    {"to": "ja", "text": "修正を手伝ってください"},
+                ]
+            }
+        ]
+        session.post.return_value = post_resp
+        client = MultiTranslatorClient(session=session)
+        out = client.translate_batch("microsoft_free", "请帮我修改", self._sample_langs())
+        self.assertEqual(out, {"en": "Please help me edit", "ja": "修正を手伝ってください"})
+
+    def test_gemini_requires_key_and_parses_json(self) -> None:
+        from src.translator import MultiTranslatorClient, TranslationError
+
+        session = MagicMock()
+        client = MultiTranslatorClient(session=session)
+        with self.assertRaises(TranslationError) as ctx:
+            client.translate_batch("gemini", "你好", self._sample_langs(), gemini_api_key="")
+        self.assertTrue(ctx.exception.open_settings)
+
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": json.dumps({"en": "Hello", "ja": "こんにちは"})}
+                        ]
+                    }
+                }
+            ]
+        }
+        session.post.return_value = ok_resp
+        out = client.translate_batch("gemini", "你好", self._sample_langs(), gemini_api_key="test_key")
+        self.assertEqual(out, {"en": "Hello", "ja": "こんにちは"})
+
+    def test_groq_provider_dispatch(self) -> None:
+        from src.translator import MultiTranslatorClient
+
+        session = MagicMock()
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {
+            "choices": [
+                {"message": {"content": json.dumps({"en": "Hi", "ja": "やあ"})}}
+            ]
+        }
+        session.post.return_value = ok_resp
+        client = MultiTranslatorClient(session=session)
+        out = client.translate_batch("groq", "嗨", self._sample_langs(), groq_api_key="gsk_demo")
+        self.assertEqual(out, {"en": "Hi", "ja": "やあ"})
 
 
 if __name__ == "__main__":

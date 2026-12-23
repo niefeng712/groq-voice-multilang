@@ -1,4 +1,7 @@
 {
+  "translation_provider": "google_free",
+  "gemini_api_key": "",
+  "gemini_model": "gemini-2.5-flash",
   "groq_api_key": "",
   "whisper_model": "whisper-large-v3-turbo",
   "whisper_language": "zh",
@@ -7,6 +10,7 @@
   "hotkey_mode": "toggle",
   "hotkey_auto_record": false,
   "hotkey_auto_capture": true,
+  "popup_near_cursor": true,
   "include_original": true,
   "auto_enter": false,
   "restore_clipboard": true,

@@ -1,8 +1,9 @@
-"""Main entry point for groq-voice-multilang Windows desktop tool.
+"""Main entry point for 文本语音多语言 Windows desktop tool.
 
-Runs resident in the system tray, listens for the global hotkey, records speech,
-transcribes via Groq Whisper, batch-translates in a single Groq LLM JSON call,
-and pastes the selected language back into the previously active window.
+Runs quietly in the system tray (zero bottom-right toast popups), listens for the
+global hotkey, optionally captures text from the active input box, translates via
+Google Free / Microsoft Free / Gemini / Groq (plus Groq Whisper for voice), and
+replaces the selected language back into the previously active window.
 """
 
 from __future__ import annotations
@@ -19,7 +20,7 @@ if __package__ in (None, ""):
     if str(ROOT_DIR) not in sys.path:
         sys.path.insert(0, str(ROOT_DIR))
 
-from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
@@ -29,11 +30,13 @@ from src.groq_client import GroqAPIError, GroqClient
 from src.hotkey import GlobalHotkeyManager
 from src.injector import WindowInjector
 from src.recorder import AudioRecorder, RecorderError
+from src.translator import PROVIDER_LABELS, MultiTranslatorClient, TranslationError
 from src.ui.floating_window import FloatingWindow
 from src.ui.icon import create_app_icon
 from src.ui.settings_dialog import SettingsDialog
 from src.updater import ReleaseInfo, UpdateError, WindowsUpdater
 
+APP_DISPLAY_NAME = "文本语音多语言"
 SINGLE_INSTANCE_KEY = "groq-voice-multilang-single-instance-v1"
 
 
@@ -44,6 +47,27 @@ def _setup_logging() -> None:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         handlers=[logging.FileHandler(log_path, encoding="utf-8")],
     )
+
+
+def _show_top_msg(
+    parent,
+    icon: QMessageBox.Icon,
+    title: str,
+    text: str,
+    buttons: QMessageBox.StandardButton = QMessageBox.StandardButton.Ok,
+    default_button: QMessageBox.StandardButton = QMessageBox.StandardButton.Ok,
+) -> QMessageBox.StandardButton:
+    """Show a modal dialog owned by parent (stays in front of this app, never over other desktop apps)."""
+    box = QMessageBox(parent)
+    box.setIcon(icon)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setStandardButtons(buttons)
+    box.setDefaultButton(default_button)
+    box.setWindowModality(Qt.WindowModality.WindowModal if parent is not None else Qt.WindowModality.ApplicationModal)
+    box.raise_()
+    box.activateWindow()
+    return QMessageBox.StandardButton(box.exec())
 
 
 class _SignalBridge(QObject):
@@ -64,7 +88,7 @@ class _SignalBridge(QObject):
 
 
 class VoiceTranslatorApp:
-    """Coordinates tray icon, hotkey listener, audio recorder, Groq API, and UI."""
+    """Coordinates tray icon, hotkey listener, recorder, multi-provider translator, and UI."""
 
     def __init__(self, qt_app: QApplication) -> None:
         self._qt_app = qt_app
@@ -73,10 +97,12 @@ class VoiceTranslatorApp:
 
         self._config_mgr = ConfigManager()
         self._groq = GroqClient()
+        self._translator = MultiTranslatorClient()
         self._injector = WindowInjector()
         self._updater = WindowsUpdater()
         self._bridge = _SignalBridge()
         self._settings_open = False
+        self._active_settings_dialog: SettingsDialog | None = None
         self._update_busy = False
         self._replace_all_on_inject = False
         self._request_seq = 0
@@ -94,9 +120,11 @@ class VoiceTranslatorApp:
             on_activate=self._bridge.hotkey_pressed.emit,
             on_release=self._bridge.hotkey_released.emit,
         )
+        cfg = self._config_mgr.config
         self._window = FloatingWindow(
-            auto_enter=self._config_mgr.config.auto_enter,
-            include_original=self._config_mgr.config.include_original,
+            auto_enter=cfg.auto_enter,
+            include_original=cfg.include_original,
+            provider=cfg.translation_provider,
         )
 
         self._tray = QSystemTrayIcon(self._icon_idle, self._qt_app)
@@ -112,9 +140,6 @@ class VoiceTranslatorApp:
         self._fg_timer.timeout.connect(self._poll_foreground_window)
         self._fg_timer.start()
 
-        if not self._config_mgr.config.has_api_key():
-            QTimer.singleShot(250, lambda: self.open_settings(first_run=True))
-
     def _build_tray_menu(self) -> None:
         menu = QMenu()
         act_open = menu.addAction("打开面板")
@@ -125,7 +150,7 @@ class VoiceTranslatorApp:
 
         menu.addSeparator()
         act_update = menu.addAction(f"检查更新 (v{__version__})")
-        act_update.triggered.connect(lambda: self.check_for_updates(silent_if_latest=False))
+        act_update.triggered.connect(self.check_for_updates)
 
         act_settings = menu.addAction("设置")
         act_settings.triggered.connect(lambda: self.open_settings(first_run=False))
@@ -141,9 +166,9 @@ class VoiceTranslatorApp:
     def _update_tray_tooltip(self) -> None:
         cfg = self._config_mgr.config
         if self._recorder.is_recording:
-            self._tray.setToolTip("Groq 语音多语言（正在录音…）")
+            self._tray.setToolTip(f"{APP_DISPLAY_NAME}（正在录音…）")
         else:
-            self._tray.setToolTip(f"Groq 语音多语言 · 快捷键 {cfg.hotkey}")
+            self._tray.setToolTip(f"{APP_DISPLAY_NAME} · 快捷键 {cfg.hotkey}")
 
     def _connect_signals(self) -> None:
         self._bridge.hotkey_pressed.connect(self._on_hotkey_pressed)
@@ -163,6 +188,7 @@ class VoiceTranslatorApp:
         self._window.record_toggle_requested.connect(self.toggle_recording)
         self._window.cancel_record_requested.connect(self.cancel_recording)
         self._window.translate_requested.connect(self._start_translation)
+        self._window.provider_changed.connect(self._on_provider_changed)
         self._window.text_selected.connect(self._on_text_selected)
         self._window.auto_enter_toggled.connect(self._on_auto_enter_toggled)
         self._window.settings_requested.connect(lambda: self.open_settings(first_run=False))
@@ -184,11 +210,10 @@ class VoiceTranslatorApp:
             self._update_tray_tooltip()
         except Exception as exc:
             self._logger.exception("Failed to register global hotkey")
-            self._tray.showMessage(
-                "快捷键注册失败",
-                f"无法监听 {cfg.hotkey}：{exc}",
-                QSystemTrayIcon.MessageIcon.Warning,
-                4000,
+            self._window.show_banner(
+                f"快捷键 {cfg.hotkey} 注册失败：{exc}，可在设置中更换快捷键。",
+                kind="error",
+                show_settings_btn=True,
             )
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
@@ -206,19 +231,43 @@ class VoiceTranslatorApp:
         if not self._window.isVisible():
             self._injector.capture_foreground_window()
 
+    def _show_window(self) -> None:
+        cfg = self._config_mgr.config
+        if cfg.popup_near_cursor:
+            self._window.show_near_cursor(self._injector.target_title)
+        else:
+            self._window.show_centered(self._injector.target_title)
+
     def open_panel(self) -> None:
         self._capture_target_if_needed()
         cfg = self._config_mgr.config
-        self._window.set_config_flags(cfg.auto_enter, cfg.include_original)
-        self._window.show_centered(self._injector.target_title)
+        self._window.set_config_flags(cfg.auto_enter, cfg.include_original, cfg.translation_provider)
+        self._show_window()
         if not self._recorder.is_recording:
             self._window.source_editor.setFocus()
-        if not cfg.has_api_key():
+        if cfg.active_provider_needs_key():
+            label = PROVIDER_LABELS.get(cfg.translation_provider, cfg.translation_provider)
             self._window.show_banner(
-                "尚未配置 Groq API Key，请点击右侧打开设置填写。",
+                f"当前选择的「{label}」需要填写 API Key，也可在上方下拉框切换「Google 免费 / 微软免费」直接免 Key 使用。",
                 kind="error",
                 show_settings_btn=True,
             )
+
+    def _on_provider_changed(self, provider: str) -> None:
+        cfg = self._config_mgr.config
+        if provider == cfg.translation_provider:
+            return
+        cfg.translation_provider = provider
+        try:
+            self._config_mgr.save()
+        except Exception:
+            self._logger.exception("Failed saving translation_provider")
+        current = self._window.source_editor.toPlainText().strip()
+        if current:
+            self._start_translation(current)
+        else:
+            label = PROVIDER_LABELS.get(provider, provider)
+            self._window.show_banner(f"已切换翻译服务：{label}", kind="info")
 
     def _on_hotkey_pressed(self) -> None:
         if self._settings_open:
@@ -228,7 +277,6 @@ class VoiceTranslatorApp:
             if self._recorder.is_recording:
                 self._stop_recording_and_process()
                 return
-            # Record active website/app HWND BEFORE showing our floating window.
             if not self._window.isVisible():
                 hwnd = self._injector.capture_foreground_window()
                 if cfg.hotkey_auto_capture and hwnd:
@@ -252,7 +300,7 @@ class VoiceTranslatorApp:
         self.open_panel()
         if text:
             self._window.set_source_text(text)
-            if self._config_mgr.config.has_api_key():
+            if not self._config_mgr.config.active_provider_needs_key():
                 self._start_translation(text)
 
     def _on_hotkey_released(self) -> None:
@@ -271,12 +319,12 @@ class VoiceTranslatorApp:
     def _start_recording(self) -> None:
         self._capture_target_if_needed()
         cfg = self._config_mgr.config
-        self._window.set_config_flags(cfg.auto_enter, cfg.include_original)
-        self._window.show_centered(self._injector.target_title)
+        self._window.set_config_flags(cfg.auto_enter, cfg.include_original, cfg.translation_provider)
+        self._show_window()
 
-        if not cfg.has_api_key():
+        if not cfg.has_groq_key():
             self._window.show_banner(
-                "尚未配置 Groq API Key，请先填写 API Key 后再使用语音转写。",
+                "语音转写（Whisper）需要填写 Groq API Key；文字输入翻译可直接使用 Google / 微软免费服务。",
                 kind="error",
                 show_settings_btn=True,
             )
@@ -321,7 +369,7 @@ class VoiceTranslatorApp:
         api_key = cfg.effective_api_key()
         if not api_key:
             self._window.show_banner(
-                "尚未配置 Groq API Key，请点击打开设置填写。",
+                "语音识别需要 Groq API Key，请点击打开设置填写。",
                 kind="error",
                 show_settings_btn=True,
             )
@@ -363,16 +411,6 @@ class VoiceTranslatorApp:
         if not source:
             return
         cfg = self._config_mgr.config
-        api_key = cfg.effective_api_key()
-        if not api_key:
-            self._window.set_busy_status(None)
-            self._window.show_banner(
-                "尚未配置 Groq API Key，请先在设置中填写。",
-                kind="error",
-                show_settings_btn=True,
-            )
-            return
-
         enabled_langs = cfg.enabled_languages()
         if not enabled_langs:
             self._window.set_busy_status(None)
@@ -383,26 +421,34 @@ class VoiceTranslatorApp:
             )
             return
 
+        provider = cfg.translation_provider
+        provider_label = PROVIDER_LABELS.get(provider, provider)
+        gemini_key = cfg.effective_gemini_api_key()
+        gemini_model = cfg.gemini_model
+        groq_key = cfg.effective_api_key()
+        groq_model = cfg.translation_model
+
         req_id = self._next_request_id()
         self._window.hide_banner()
-        self._window.set_busy_status("正在批量翻译多语言…")
+        self._window.set_busy_status(f"正在通过 {provider_label} 翻译…")
 
         def _worker() -> None:
             try:
-                translations = self._groq.translate_batch(
+                translations = self._translator.translate_batch(
+                    provider=provider,
                     text=source,
                     languages=enabled_langs,
-                    api_key=api_key,
-                    model=cfg.translation_model,
+                    gemini_api_key=gemini_key,
+                    gemini_model=gemini_model,
+                    groq_api_key=groq_key,
+                    groq_model=groq_model,
                     timeout=cfg.request_timeout,
                 )
                 if self._is_latest_request(req_id):
                     self._bridge.translate_ok.emit(source, translations)
-            except GroqAPIError as exc:
+            except TranslationError as exc:
                 if self._is_latest_request(req_id):
-                    self._bridge.translate_error.emit(
-                        exc.message, exc.status_code in (401, 403, 404)
-                    )
+                    self._bridge.translate_error.emit(exc.message, exc.open_settings)
             except Exception as exc:
                 self._logger.exception("Unexpected translation error")
                 if self._is_latest_request(req_id):
@@ -413,14 +459,14 @@ class VoiceTranslatorApp:
     def _on_translate_ok(self, source: str, translations: dict) -> None:
         self._window.set_busy_status(None)
         cfg = self._config_mgr.config
-        self._window.set_config_flags(cfg.auto_enter, cfg.include_original)
+        self._window.set_config_flags(cfg.auto_enter, cfg.include_original, cfg.translation_provider)
         self._window.populate_translations(source, cfg.languages, translations)
         target = self._injector.target_title or "上一个窗口"
         short_target = target if len(target) <= 18 else target[:17] + "…"
         after_hint = "并自动按回车" if cfg.auto_enter else "然后直接按回车发送"
         action_word = "替换" if self._replace_all_on_inject else "填入"
         self._window.show_banner(
-            f"已翻译完成！按 1–9 / F1–F12 或点卡片{action_word}「{short_target}」{after_hint}（0 原中文）",
+            f"翻译完成！按 1–9 / F1–F12 或点卡片{action_word}「{short_target}」{after_hint}（0 原中文）",
             kind="info",
         )
 
@@ -433,7 +479,6 @@ class VoiceTranslatorApp:
         cfg = self._config_mgr.config
         replace_all = self._replace_all_on_inject
         self._replace_all_on_inject = False
-        # Hide floating window BEFORE restoring focus to target HWND.
         self._window.hide()
         QApplication.processEvents()
 
@@ -451,12 +496,10 @@ class VoiceTranslatorApp:
 
     def _on_inject_done(self, ok: bool, message: str) -> None:
         if not ok:
-            self._tray.showMessage(
-                "回填提示",
-                message,
-                QSystemTrayIcon.MessageIcon.Warning,
-                3500,
-            )
+            self._logger.warning("Inject failed: %s", message)
+            # Show inline inside the panel rather than firing bottom-right tray popups.
+            self._show_window()
+            self._window.show_banner(f"回填未完成：{message}", kind="error")
 
     def _on_window_dismissed(self) -> None:
         if self._recorder.is_recording:
@@ -477,49 +520,49 @@ class VoiceTranslatorApp:
 
     def open_settings(self, first_run: bool = False) -> None:
         if self._settings_open:
+            if self._active_settings_dialog is not None:
+                self._active_settings_dialog.raise_()
+                self._active_settings_dialog.activateWindow()
             return
         self._settings_open = True
         was_visible = self._window.isVisible()
         try:
             if self._recorder.is_recording:
                 self.cancel_recording()
-            # Hide the always-on-top floating window so Settings is never obscured behind it.
-            if was_visible:
-                self._window.hide()
-                QApplication.processEvents()
-
-            dialog = SettingsDialog(self._config_mgr.config, first_run=first_run)
-            dialog.update_check_requested.connect(lambda: self.check_for_updates(silent_if_latest=False))
+            dialog = SettingsDialog(
+                self._config_mgr.config,
+                first_run=first_run,
+                parent=self._window if was_visible else None,
+            )
+            self._active_settings_dialog = dialog
+            dialog.update_check_requested.connect(self.check_for_updates)
+            dialog.download_update_requested.connect(self._start_update_download)
             dialog.show()
             dialog.raise_()
             dialog.activateWindow()
             if dialog.exec() == SettingsDialog.DialogCode.Accepted and dialog.result_config is not None:
                 self._config_mgr.save(dialog.result_config)
                 cfg = self._config_mgr.config
-                self._window.set_config_flags(cfg.auto_enter, cfg.include_original)
-                self._window.hide_banner()
+                self._window.set_config_flags(cfg.auto_enter, cfg.include_original, cfg.translation_provider)
+                label = PROVIDER_LABELS.get(cfg.translation_provider, cfg.translation_provider)
+                self._window.show_banner(f"设置已保存 · 快捷键 {cfg.hotkey} · 服务：{label}", kind="info")
                 self._register_hotkey()
-                self._tray.showMessage(
-                    "设置已保存",
-                    f"全局快捷键：{cfg.hotkey} · 翻译模型：{cfg.translation_model}",
-                    QSystemTrayIcon.MessageIcon.Information,
-                    2500,
-                )
         finally:
+            self._active_settings_dialog = None
             self._settings_open = False
             if was_visible:
-                self._window.show_centered(self._injector.target_title)
+                self._window.raise_()
+                self._window.activateWindow()
 
-    def check_for_updates(self, silent_if_latest: bool = False) -> None:
+    def check_for_updates(self) -> None:
         if self._update_busy:
             return
         self._update_busy = True
-        if not silent_if_latest:
-            self._tray.showMessage(
-                "检查更新",
-                f"当前版本 v{__version__}，正在查询 GitHub Release…",
-                QSystemTrayIcon.MessageIcon.Information,
-                2500,
+        if self._active_settings_dialog is not None:
+            self._active_settings_dialog.set_update_status(
+                f"当前 v{__version__}，正在查询 GitHub Release…",
+                kind="info",
+                busy=True,
             )
 
         def _worker() -> None:
@@ -535,36 +578,54 @@ class VoiceTranslatorApp:
 
     def _on_update_checked(self, info: object, error_msg: str) -> None:
         self._update_busy = False
+        dlg = self._active_settings_dialog
+
         if error_msg:
-            QMessageBox.warning(None, "检查更新失败", error_msg)
+            if dlg is not None:
+                dlg.set_update_status(f"检查更新失败：{error_msg}", kind="error")
+            else:
+                _show_top_msg(self._window if self._window.isVisible() else None, QMessageBox.Icon.Warning, "检查更新失败", error_msg)
             return
+
         if info is None or not isinstance(info, ReleaseInfo):
-            QMessageBox.information(
-                None,
-                "已是最新版本",
-                f"当前 Windows EXE 版本 v{__version__} 已是最新。",
+            msg = f"当前版本 v{__version__} 已是最新。"
+            if dlg is not None:
+                dlg.set_update_status(msg, kind="ok")
+            else:
+                _show_top_msg(self._window if self._window.isVisible() else None, QMessageBox.Icon.Information, "已是最新版本", msg)
+            return
+
+        if dlg is not None:
+            dlg.set_update_status(
+                f"发现新版本 v{info.version}（当前 v{__version__}）：{info.asset_name}",
+                kind="accent",
+                release_info=info,
             )
             return
 
-        answer = QMessageBox.question(
-            None,
+        answer = _show_top_msg(
+            self._window if self._window.isVisible() else None,
+            QMessageBox.Icon.Question,
             "发现新版本",
-            f"检测到 Windows EXE 新版本：v{info.version}（当前 v{__version__}）\n"
+            f"检测到新版本：v{info.version}（当前 v{__version__}）\n"
             f"文件：{info.asset_name}\n\n"
             "是否立即下载并自动更新重启？",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
             QMessageBox.StandardButton.Yes,
         )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
+        if answer == QMessageBox.StandardButton.Yes:
+            self._start_update_download(info)
 
+    def _start_update_download(self, info: object) -> None:
+        if not isinstance(info, ReleaseInfo) or self._update_busy:
+            return
         self._update_busy = True
-        self._tray.showMessage(
-            "正在下载更新",
-            f"正在下载 v{info.version}，完成后将自动重启…",
-            QSystemTrayIcon.MessageIcon.Information,
-            4000,
-        )
+        if self._active_settings_dialog is not None:
+            self._active_settings_dialog.set_update_status(
+                f"正在下载 v{info.version}，完成后将自动重启…",
+                kind="info",
+                busy=True,
+            )
 
         def _download_worker() -> None:
             try:
@@ -579,15 +640,22 @@ class VoiceTranslatorApp:
 
     def _on_update_downloaded(self, exe_path_str: str, error_msg: str) -> None:
         self._update_busy = False
+        dlg = self._active_settings_dialog
+        parent = dlg if dlg is not None else (self._window if self._window.isVisible() else None)
         if error_msg or not exe_path_str:
-            QMessageBox.warning(None, "更新失败", error_msg or "未下载到更新文件。")
+            msg = error_msg or "未下载到更新文件。"
+            if dlg is not None:
+                dlg.set_update_status(f"更新失败：{msg}", kind="error")
+            else:
+                _show_top_msg(parent, QMessageBox.Icon.Warning, "更新失败", msg)
             return
         try:
             self._updater.apply_exe_update(Path(exe_path_str))
             self.quit()
         except UpdateError as exc:
-            QMessageBox.information(
-                None,
+            _show_top_msg(
+                parent,
+                QMessageBox.Icon.Information,
                 "已下载更新文件",
                 f"{exc}\n\n新版本已下载至：\n{exe_path_str}",
             )
@@ -614,8 +682,9 @@ def _install_excepthook() -> None:
         tb = "".join(traceback.format_exception(exc_type, exc_value, exc_tb))
         logging.critical("Unhandled exception:\n%s", tb)
         try:
-            QMessageBox.critical(
+            _show_top_msg(
                 None,
+                QMessageBox.Icon.Critical,
                 "程序发生未预期错误",
                 f"{exc_value}\n\n详情已写入：{get_log_path()}",
             )
@@ -630,9 +699,8 @@ def main() -> int:
     _install_excepthook()
 
     app = QApplication(sys.argv)
-    app.setApplicationName("groq-voice-multilang")
+    app.setApplicationName(APP_DISPLAY_NAME)
 
-    # Prevent multiple background instances fighting over the same hotkey.
     probe = QLocalSocket()
     probe.connectToServer(SINGLE_INSTANCE_KEY)
     if probe.waitForConnected(200):

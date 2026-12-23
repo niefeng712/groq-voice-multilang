@@ -1,4 +1,4 @@
-"""PySide6 settings dialog for API keys, models, hotkey mode, and target languages."""
+"""PySide6 settings dialog for multi-provider translation APIs, hotkeys, languages, and inline updates."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
     QFormLayout,
+    QFrame,
     QHBoxLayout,
     QHeaderView,
     QLabel,
@@ -27,6 +28,7 @@ from PySide6.QtWidgets import (
 
 from src import __version__
 from src.config import (
+    AVAILABLE_GEMINI_MODELS,
     AVAILABLE_TRANSLATION_MODELS,
     AVAILABLE_WHISPER_MODELS,
     DEFAULT_LANGUAGES,
@@ -34,11 +36,28 @@ from src.config import (
     LanguageItem,
     get_config_path,
 )
-from src.groq_client import GroqAPIError, GroqClient
 from src.hotkey import format_hotkey_display, parse_hotkey
 from src.recorder import list_input_devices
+from src.translator import PROVIDER_LABELS, PROVIDER_ORDER, MultiTranslatorClient, TranslationError
 from src.ui.icon import create_app_icon
 from src.ui.styles import SETTINGS_DIALOG_QSS
+
+
+def _show_top_dialog(
+    parent: QWidget | None,
+    icon: QMessageBox.Icon,
+    title: str,
+    text: str,
+) -> None:
+    """Display a modal QMessageBox owned by parent so it stays in front of this app without covering other desktop apps."""
+    box = QMessageBox(parent)
+    box.setIcon(icon)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setWindowModality(Qt.WindowModality.WindowModal if parent is not None else Qt.WindowModality.ApplicationModal)
+    box.raise_()
+    box.activateWindow()
+    box.exec()
 
 
 class _HotkeyEdit(QLineEdit):
@@ -67,7 +86,6 @@ class _HotkeyEdit(QLineEdit):
             self.set_capturing(False)
             return
 
-        # Ignore lone modifier presses.
         if key in (
             Qt.Key.Key_Control,
             Qt.Key.Key_Shift,
@@ -109,10 +127,11 @@ class _HotkeyEdit(QLineEdit):
 
 
 class SettingsDialog(QDialog):
-    """Modal settings dialog persisted via ConfigManager."""
+    """Modal settings dialog persisted via ConfigManager, with inline update controls."""
 
     _test_result = Signal(bool, str)
     update_check_requested = Signal()
+    download_update_requested = Signal(object)  # ReleaseInfo
 
     def __init__(
         self,
@@ -121,20 +140,20 @@ class SettingsDialog(QDialog):
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.setWindowTitle("设置 · Groq 语音多语言")
+        self.setWindowTitle("设置 · 文本语音多语言")
         self.setWindowIcon(create_app_icon(False))
         self.setWindowFlags(
-            self.windowFlags()
-            | Qt.WindowType.WindowStaysOnTopHint
+            (self.windowFlags() & ~Qt.WindowType.WindowStaysOnTopHint)
             | Qt.WindowType.Dialog
         )
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.resize(580, 540)
+        self.resize(620, 610)
         self.setStyleSheet(SETTINGS_DIALOG_QSS)
 
         self._config = config
         self._result_config: AppConfig | None = None
-        self._groq_client = GroqClient()
+        self._translator = MultiTranslatorClient()
+        self._pending_release: object | None = None
         self._test_result.connect(self._on_test_result)
 
         self._build_ui(first_run)
@@ -152,11 +171,11 @@ class SettingsDialog(QDialog):
     def _build_ui(self, first_run: bool) -> None:
         root = QVBoxLayout(self)
         root.setContentsMargins(16, 16, 16, 14)
-        root.setSpacing(12)
+        root.setSpacing(10)
 
         if first_run:
             welcome = QLabel(
-                "首次启动：请填入你的 Groq API Key（以 gsk_ 开头）。配置仅保存在本机，不会上传到代码仓库。"
+                "已默认启用 Google 免费翻译（免 Key 直接可用）。如需使用 Gemini / Groq 翻译或语音识别，可在此填写对应 API Key。"
             )
             welcome.setWordWrap(True)
             welcome.setStyleSheet(
@@ -165,7 +184,7 @@ class SettingsDialog(QDialog):
             root.addWidget(welcome)
 
         self.tabs = QTabWidget()
-        self.tabs.addTab(self._build_api_tab(), "API 与模型")
+        self.tabs.addTab(self._build_api_tab(), "翻译服务与模型")
         self.tabs.addTab(self._build_hotkey_tab(), "快捷键与回填")
         self.tabs.addTab(self._build_languages_tab(), "目标语言")
         root.addWidget(self.tabs, 1)
@@ -175,15 +194,32 @@ class SettingsDialog(QDialog):
         path_note.setWordWrap(True)
         root.addWidget(path_note)
 
+        # Inline update status bar — avoids any modal popup trapped behind Settings.
+        self.update_box = QFrame()
+        self.update_box.setStyleSheet(
+            "QFrame { background-color:#151b26; border:1px solid #263142; border-radius:8px; }"
+        )
+        upd_layout = QHBoxLayout(self.update_box)
+        upd_layout.setContentsMargins(10, 7, 10, 7)
+        upd_layout.setSpacing(8)
+
+        self.update_status_lbl = QLabel(f"当前版本：v{__version__}（点击右侧检查更新，结果直接显示在这里）")
+        self.update_status_lbl.setObjectName("SectionNote")
+        self.update_status_lbl.setWordWrap(True)
+        upd_layout.addWidget(self.update_status_lbl, 1)
+
+        self.btn_install_update = QPushButton("立即下载更新")
+        self.btn_install_update.setObjectName("SaveBtn")
+        self.btn_install_update.setVisible(False)
+        self.btn_install_update.clicked.connect(self._on_download_clicked)
+        upd_layout.addWidget(self.btn_install_update)
+
+        self.btn_check_update = QPushButton("检查更新")
+        self.btn_check_update.clicked.connect(self.update_check_requested.emit)
+        upd_layout.addWidget(self.btn_check_update)
+        root.addWidget(self.update_box)
+
         btn_row = QHBoxLayout()
-        ver_lbl = QLabel(f"当前版本：v{__version__}")
-        ver_lbl.setObjectName("SectionNote")
-        btn_row.addWidget(ver_lbl)
-
-        btn_check_update = QPushButton("检查更新")
-        btn_check_update.clicked.connect(self.update_check_requested.emit)
-        btn_row.addWidget(btn_check_update)
-
         btn_row.addStretch(1)
         btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
@@ -199,41 +235,70 @@ class SettingsDialog(QDialog):
         page = QWidget()
         layout = QFormLayout(page)
         layout.setContentsMargins(16, 16, 16, 16)
-        layout.setSpacing(12)
+        layout.setSpacing(11)
 
-        # API Key row
-        key_row = QHBoxLayout()
-        self.key_edit = QLineEdit()
-        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-        self.key_edit.setPlaceholderText("gsk_...")
-        key_row.addWidget(self.key_edit, 1)
+        # Translation provider selector
+        prov_row = QHBoxLayout()
+        self.provider_combo = QComboBox()
+        for key in PROVIDER_ORDER:
+            self.provider_combo.addItem(PROVIDER_LABELS.get(key, key), key)
+        self.provider_combo.currentIndexChanged.connect(self._update_provider_hint)
+        prov_row.addWidget(self.provider_combo, 1)
 
-        self.btn_toggle_key = QPushButton("显示")
-        self.btn_toggle_key.setFixedWidth(56)
-        self.btn_toggle_key.clicked.connect(self._toggle_key_visibility)
-        key_row.addWidget(self.btn_toggle_key)
-
-        self.btn_test_key = QPushButton("测试连接")
-        self.btn_test_key.clicked.connect(self._on_test_key)
-        key_row.addWidget(self.btn_test_key)
-        layout.addRow("Groq API Key：", key_row)
+        self.btn_test_provider = QPushButton("测试当前服务")
+        self.btn_test_provider.clicked.connect(self._on_test_provider)
+        prov_row.addWidget(self.btn_test_provider)
+        layout.addRow("翻译服务商：", prov_row)
 
         self.test_status_lbl = QLabel("")
         self.test_status_lbl.setObjectName("SectionNote")
         self.test_status_lbl.setWordWrap(True)
         layout.addRow("", self.test_status_lbl)
 
-        # Whisper model
-        self.whisper_combo = QComboBox()
-        self.whisper_combo.setEditable(True)
-        self.whisper_combo.addItems(AVAILABLE_WHISPER_MODELS)
-        layout.addRow("语音识别模型：", self.whisper_combo)
+        # Gemini API key + model
+        gkey_row = QHBoxLayout()
+        self.gemini_key_edit = QLineEdit()
+        self.gemini_key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.gemini_key_edit.setPlaceholderText("可选：仅使用 Gemini 翻译时需要填写")
+        gkey_row.addWidget(self.gemini_key_edit, 1)
 
-        # Translation model
+        self.btn_toggle_gemini_key = QPushButton("显示")
+        self.btn_toggle_gemini_key.setFixedWidth(56)
+        self.btn_toggle_gemini_key.clicked.connect(
+            lambda: self._toggle_echo(self.gemini_key_edit, self.btn_toggle_gemini_key)
+        )
+        gkey_row.addWidget(self.btn_toggle_gemini_key)
+        layout.addRow("Gemini API Key：", gkey_row)
+
+        self.gemini_model_combo = QComboBox()
+        self.gemini_model_combo.setEditable(True)
+        self.gemini_model_combo.addItems(AVAILABLE_GEMINI_MODELS)
+        layout.addRow("Gemini 模型：", self.gemini_model_combo)
+
+        # Groq API key + models (also powers Whisper voice transcription)
+        key_row = QHBoxLayout()
+        self.key_edit = QLineEdit()
+        self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
+        self.key_edit.setPlaceholderText("gsk_...（仅使用 Groq 翻译或语音转写时需要）")
+        key_row.addWidget(self.key_edit, 1)
+
+        self.btn_toggle_key = QPushButton("显示")
+        self.btn_toggle_key.setFixedWidth(56)
+        self.btn_toggle_key.clicked.connect(
+            lambda: self._toggle_echo(self.key_edit, self.btn_toggle_key)
+        )
+        key_row.addWidget(self.btn_toggle_key)
+        layout.addRow("Groq API Key：", key_row)
+
         self.translation_combo = QComboBox()
         self.translation_combo.setEditable(True)
         self.translation_combo.addItems(AVAILABLE_TRANSLATION_MODELS)
-        layout.addRow("翻译 LLM 模型：", self.translation_combo)
+        layout.addRow("Groq 翻译模型：", self.translation_combo)
+
+        self.whisper_combo = QComboBox()
+        self.whisper_combo.setEditable(True)
+        self.whisper_combo.addItems(AVAILABLE_WHISPER_MODELS)
+        layout.addRow("语音识别 (Whisper)：", self.whisper_combo)
 
         # Microphone device
         mic_row = QHBoxLayout()
@@ -268,12 +333,15 @@ class SettingsDialog(QDialog):
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("按一下开始录音，再按一下结束（推荐）", "toggle")
         self.mode_combo.addItem("按住说话，松开结束录音", "hold")
-        layout.addRow("触发模式：", self.mode_combo)
+        layout.addRow("录音触发模式：", self.mode_combo)
 
-        self.hotkey_auto_capture_cb = QCheckBox("按下全局快捷键时自动抓取当前输入框中文并立即翻译（推荐开启）")
+        self.popup_near_cursor_cb = QCheckBox("弹窗贴近鼠标光标位置弹出（类似油猴气泡，推荐开启）")
+        layout.addRow("", self.popup_near_cursor_cb)
+
+        self.hotkey_auto_capture_cb = QCheckBox("按快捷键时自动抓取当前输入框中文并立即翻译（推荐开启）")
         layout.addRow("", self.hotkey_auto_capture_cb)
 
-        self.hotkey_auto_record_cb = QCheckBox("按下全局快捷键时自动开启麦克风录音（默认关闭，仅打开面板）")
+        self.hotkey_auto_record_cb = QCheckBox("按快捷键时自动开启麦克风录音（默认关闭，仅打开面板）")
         layout.addRow("", self.hotkey_auto_record_cb)
 
         self.include_orig_cb = QCheckBox("在翻译列表中保留「填入原中文」选项（快捷键 0）")
@@ -297,7 +365,7 @@ class SettingsDialog(QDialog):
         layout.addRow("单次最长录音：", self.max_rec_spin)
 
         note = QLabel(
-            "提示：Alt+Space 若与某些系统菜单冲突，可改为 Ctrl+Shift+Space 或 F9。"
+            "使用方式：在网页/聊天软件输入中文 → 按 Alt+Space 自动抓取并翻译 → 按 1–9 / F1–F12 直接替换原输入框内容。"
         )
         note.setObjectName("SectionNote")
         note.setWordWrap(True)
@@ -363,17 +431,50 @@ class SettingsDialog(QDialog):
 
         return page
 
+    def set_update_status(
+        self,
+        message: str,
+        *,
+        kind: str = "info",
+        release_info: object | None = None,
+        busy: bool = False,
+    ) -> None:
+        """Render update check/download status inline inside Settings (never hidden behind it)."""
+        self.update_status_lbl.setText(message)
+        color = "#8b9bb4"
+        if kind == "ok":
+            color = "#5eead4"
+        elif kind == "error":
+            color = "#fda4af"
+        elif kind == "accent":
+            color = "#99f6e4"
+        self.update_status_lbl.setStyleSheet(f"color:{color}; font-size:11px;")
+        self._pending_release = release_info
+        self.btn_install_update.setVisible(release_info is not None and not busy)
+        self.btn_install_update.setEnabled(not busy)
+        self.btn_check_update.setEnabled(not busy)
+
+    def _on_download_clicked(self) -> None:
+        if self._pending_release is not None:
+            self.download_update_requested.emit(self._pending_release)
+
     def _load_values(self, cfg: AppConfig) -> None:
+        pidx = self.provider_combo.findData(cfg.translation_provider)
+        self.provider_combo.setCurrentIndex(pidx if pidx >= 0 else 0)
+        self.gemini_key_edit.setText(cfg.gemini_api_key)
+        self.gemini_model_combo.setCurrentText(cfg.gemini_model)
         self.key_edit.setText(cfg.groq_api_key)
         self.whisper_combo.setCurrentText(cfg.whisper_model)
         self.translation_combo.setCurrentText(cfg.translation_model)
         self.timeout_spin.setValue(cfg.request_timeout)
+        self._update_provider_hint()
 
         self._refresh_mics(selected=cfg.audio_device)
 
         self.hotkey_edit.setText(cfg.hotkey)
         idx = self.mode_combo.findData(cfg.hotkey_mode)
         self.mode_combo.setCurrentIndex(idx if idx >= 0 else 0)
+        self.popup_near_cursor_cb.setChecked(cfg.popup_near_cursor)
         self.hotkey_auto_capture_cb.setChecked(cfg.hotkey_auto_capture)
         self.hotkey_auto_record_cb.setChecked(cfg.hotkey_auto_record)
         self.include_orig_cb.setChecked(cfg.include_original)
@@ -383,6 +484,18 @@ class SettingsDialog(QDialog):
         self.max_rec_spin.setValue(cfg.max_record_seconds)
 
         self._populate_language_table(cfg.languages)
+
+    def _update_provider_hint(self) -> None:
+        provider = str(self.provider_combo.currentData() or "google_free")
+        if provider in ("google_free", "microsoft_free"):
+            self.test_status_lbl.setText("该服务免 API Key，可直接使用或点右侧「测试当前服务」验证网络。")
+            self.test_status_lbl.setStyleSheet("color:#8b9bb4;")
+        elif provider == "gemini":
+            self.test_status_lbl.setText("使用 Gemini API 一次 JSON 批量翻译，请在下方填写 Gemini API Key。")
+            self.test_status_lbl.setStyleSheet("color:#8b9bb4;")
+        else:
+            self.test_status_lbl.setText("使用 Groq API 一次 JSON 批量翻译，请在下方填写 Groq API Key。")
+            self.test_status_lbl.setStyleSheet("color:#8b9bb4;")
 
     def _refresh_mics(self, selected: str | None = None) -> None:
         current = selected if selected is not None else self.mic_combo.currentData()
@@ -395,31 +508,38 @@ class SettingsDialog(QDialog):
             if idx >= 0:
                 self.mic_combo.setCurrentIndex(idx)
 
-    def _toggle_key_visibility(self) -> None:
-        if self.key_edit.echoMode() == QLineEdit.EchoMode.Password:
-            self.key_edit.setEchoMode(QLineEdit.EchoMode.Normal)
-            self.btn_toggle_key.setText("隐藏")
+    @staticmethod
+    def _toggle_echo(edit: QLineEdit, btn: QPushButton) -> None:
+        if edit.echoMode() == QLineEdit.EchoMode.Password:
+            edit.setEchoMode(QLineEdit.EchoMode.Normal)
+            btn.setText("隐藏")
         else:
-            self.key_edit.setEchoMode(QLineEdit.EchoMode.Password)
-            self.btn_toggle_key.setText("显示")
+            edit.setEchoMode(QLineEdit.EchoMode.Password)
+            btn.setText("显示")
 
-    def _on_test_key(self) -> None:
-        key = self.key_edit.text().strip()
-        if not key:
-            self.test_status_lbl.setText("请先填入 Groq API Key。")
-            self.test_status_lbl.setStyleSheet("color:#fda4af;")
-            return
+    def _on_test_provider(self) -> None:
+        provider = str(self.provider_combo.currentData() or "google_free")
+        gemini_key = self.gemini_key_edit.text().strip()
+        gemini_model = self.gemini_model_combo.currentText().strip() or "gemini-2.5-flash"
+        groq_key = self.key_edit.text().strip()
+        groq_model = self.translation_combo.currentText().strip() or "openai/gpt-oss-20b"
 
-        self.btn_test_key.setEnabled(False)
-        self.test_status_lbl.setText("正在验证 Groq 连接…")
+        self.btn_test_provider.setEnabled(False)
+        self.test_status_lbl.setText(f"正在测试 {PROVIDER_LABELS.get(provider, provider)}…")
         self.test_status_lbl.setStyleSheet("color:#cbd5e1;")
 
         def _worker() -> None:
             try:
-                models = self._groq_client.test_api_key(key, timeout=15)
-                msg = f"连接成功！可用模型数：{len(models)}"
+                msg = self._translator.test_provider(
+                    provider,
+                    gemini_api_key=gemini_key,
+                    gemini_model=gemini_model,
+                    groq_api_key=groq_key,
+                    groq_model=groq_model,
+                    timeout=15,
+                )
                 self._test_result.emit(True, msg)
-            except GroqAPIError as exc:
+            except TranslationError as exc:
                 self._test_result.emit(False, exc.message)
             except Exception as exc:
                 self._test_result.emit(False, f"测试失败：{exc}")
@@ -427,7 +547,7 @@ class SettingsDialog(QDialog):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _on_test_result(self, ok: bool, message: str) -> None:
-        self.btn_test_key.setEnabled(True)
+        self.btn_test_provider.setEnabled(True)
         self.test_status_lbl.setText(message)
         self.test_status_lbl.setStyleSheet("color:#5eead4;" if ok else "color:#fda4af;")
 
@@ -478,11 +598,21 @@ class SettingsDialog(QDialog):
         name = self.new_name_edit.text().strip()
         native = self.new_native_edit.text().strip() or name
         if not code or not name:
-            QMessageBox.warning(self, "信息不完整", "请填写语言代码（如 nl）和中文名称（如 荷兰语）。")
+            _show_top_dialog(
+                self,
+                QMessageBox.Icon.Warning,
+                "信息不完整",
+                "请填写语言代码（如 nl）和中文名称（如 荷兰语）。",
+            )
             return
         existing = {lang.code for lang in self._collect_languages()}
         if code in existing:
-            QMessageBox.warning(self, "语言已存在", f"语言代码 {code} 已在列表中。")
+            _show_top_dialog(
+                self,
+                QMessageBox.Icon.Warning,
+                "语言已存在",
+                f"语言代码 {code} 已在列表中。",
+            )
             return
         self._append_language_row(LanguageItem(code=code, name=name, native_name=native, enabled=True))
         self.new_code_edit.clear()
@@ -516,16 +646,19 @@ class SettingsDialog(QDialog):
             hotkey_clean = format_hotkey_display(hotkey_raw)
         except ValueError as exc:
             self.tabs.setCurrentIndex(1)
-            QMessageBox.warning(self, "快捷键无效", str(exc))
+            _show_top_dialog(self, QMessageBox.Icon.Warning, "快捷键无效", str(exc))
             return
 
         languages = self._collect_languages()
         if not any(lang.enabled for lang in languages):
             self.tabs.setCurrentIndex(2)
-            QMessageBox.warning(self, "目标语言为空", "请至少启用一种目标语言。")
+            _show_top_dialog(self, QMessageBox.Icon.Warning, "目标语言为空", "请至少启用一种目标语言。")
             return
 
         self._result_config = AppConfig(
+            translation_provider=str(self.provider_combo.currentData() or "google_free"),
+            gemini_api_key=self.gemini_key_edit.text().strip(),
+            gemini_model=self.gemini_model_combo.currentText().strip() or "gemini-2.5-flash",
             groq_api_key=self.key_edit.text().strip(),
             whisper_model=self.whisper_combo.currentText().strip() or "whisper-large-v3-turbo",
             whisper_language=self._config.whisper_language or "zh",
@@ -534,6 +667,7 @@ class SettingsDialog(QDialog):
             hotkey_mode=str(self.mode_combo.currentData() or "toggle"),
             hotkey_auto_record=self.hotkey_auto_record_cb.isChecked(),
             hotkey_auto_capture=self.hotkey_auto_capture_cb.isChecked(),
+            popup_near_cursor=self.popup_near_cursor_cb.isChecked(),
             include_original=self.include_orig_cb.isChecked(),
             auto_enter=self.auto_enter_cb.isChecked(),
             restore_clipboard=self.restore_clip_cb.isChecked(),

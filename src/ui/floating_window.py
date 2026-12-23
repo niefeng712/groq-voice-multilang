@@ -1,4 +1,4 @@
-"""Always-on-top PySide6 floating window for voice/text input and multilingual selection."""
+"""PySide6 floating popover for voice/text input and multilingual selection."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from PySide6.QtCore import QPoint, Qt, QTimer, Signal
 from PySide6.QtGui import QCursor, QGuiApplication, QKeyEvent, QMouseEvent
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -19,8 +20,16 @@ from PySide6.QtWidgets import (
 )
 
 from src.config import LanguageItem
+from src.translator import PROVIDER_ORDER
 from src.ui.icon import create_app_icon
 from src.ui.styles import FLOATING_WINDOW_QSS
+
+_QUICK_PROVIDER_LABELS: dict[str, str] = {
+    "google_free": "Google 免费",
+    "microsoft_free": "微软免费",
+    "gemini": "Gemini API",
+    "groq": "Groq API",
+}
 
 
 class _TranslationCard(QFrame):
@@ -98,24 +107,29 @@ class _TranslationCard(QFrame):
 
 
 class FloatingWindow(QWidget):
-    """Frameless always-on-top selector window."""
+    """Frameless selector popover (normal desktop stacking; never covers other apps)."""
 
     record_toggle_requested = Signal()
     cancel_record_requested = Signal()
     translate_requested = Signal(str)
+    provider_changed = Signal(str)
     text_selected = Signal(str, str)  # (lang_code, text)
     auto_enter_toggled = Signal(bool)
     settings_requested = Signal()
     dismissed = Signal()
 
-    def __init__(self, auto_enter: bool = False, include_original: bool = True) -> None:
+    def __init__(
+        self,
+        auto_enter: bool = False,
+        include_original: bool = True,
+        provider: str = "google_free",
+    ) -> None:
         super().__init__(None)
-        self.setWindowTitle("Groq 语音多语言翻译")
+        self.setWindowTitle("文本语音多语言")
         self.setWindowIcon(create_app_icon(False))
         self.setWindowFlags(
-            Qt.WindowType.WindowStaysOnTopHint
-            | Qt.WindowType.FramelessWindowHint
-            | Qt.WindowType.Tool
+            Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.Window
         )
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -126,7 +140,7 @@ class FloatingWindow(QWidget):
         self._drag_offset: QPoint | None = None
         self._include_original = include_original
         self._current_source_text = ""
-        self._quick_picks: dict[str, tuple[str, str]] = {}  # "1".."9" / "0" -> (code, text)
+        self._quick_picks: dict[str, tuple[str, str]] = {}  # "1".."9" / "F1".."F12" / "0" -> (code, text)
         self._is_recording = False
         self._record_seconds = 0.0
 
@@ -134,10 +148,10 @@ class FloatingWindow(QWidget):
         self._timer.setInterval(200)
         self._timer.timeout.connect(self._tick_timer)
 
-        self._build_ui(auto_enter)
+        self._build_ui(auto_enter, provider)
         self.setStyleSheet(FLOATING_WINDOW_QSS)
 
-    def _build_ui(self, auto_enter: bool) -> None:
+    def _build_ui(self, auto_enter: bool, provider: str) -> None:
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
 
@@ -157,7 +171,7 @@ class FloatingWindow(QWidget):
         header_layout.setContentsMargins(14, 0, 10, 0)
         header_layout.setSpacing(8)
 
-        title = QLabel("Groq 语音多语言")
+        title = QLabel("文本语音多语言")
         title.setObjectName("AppTitle")
         header_layout.addWidget(title)
 
@@ -193,7 +207,7 @@ class FloatingWindow(QWidget):
         rec_layout.setContentsMargins(10, 8, 10, 8)
         rec_layout.setSpacing(8)
 
-        self.record_status = QLabel("待机（按需要点右侧「开始录音」）")
+        self.record_status = QLabel("待机（需要语音时再点「开始录音」）")
         self.record_status.setObjectName("RecordStatus")
         rec_layout.addWidget(self.record_status)
 
@@ -202,7 +216,7 @@ class FloatingWindow(QWidget):
         self.level_meter.setRange(0, 100)
         self.level_meter.setValue(0)
         self.level_meter.setTextVisible(False)
-        self.level_meter.setFixedWidth(88)
+        self.level_meter.setFixedWidth(74)
         rec_layout.addWidget(self.level_meter)
 
         self.record_timer = QLabel("00:00")
@@ -230,16 +244,25 @@ class FloatingWindow(QWidget):
 
         self.source_editor = QPlainTextEdit()
         self.source_editor.setObjectName("SourceEditor")
-        self.source_editor.setPlaceholderText("在此直接输入中文，或点击「开始录音」/ 按全局快捷键说话…（Ctrl+Enter 立即翻译）")
+        self.source_editor.setPlaceholderText(
+            "在此输入中文，或在任意网站输入框打完字后按 Alt+Space 自动抓取并翻译（Ctrl+Enter 重译）"
+        )
         self.source_editor.setFixedHeight(78)
         self.source_editor.installEventFilter(self)
         editor_row.addWidget(self.source_editor)
 
         action_row = QHBoxLayout()
-        action_row.setSpacing(8)
-        hint_lbl = QLabel("修改文字后可重新翻译")
-        hint_lbl.setObjectName("FooterHint")
-        action_row.addWidget(hint_lbl)
+        action_row.setSpacing(6)
+
+        self.provider_combo = QComboBox()
+        self.provider_combo.setObjectName("ProviderCombo")
+        self.provider_combo.setToolTip("快速切换翻译服务（Google / 微软免费免 Key）")
+        for key in PROVIDER_ORDER:
+            self.provider_combo.addItem(_QUICK_PROVIDER_LABELS.get(key, key), key)
+        self.set_provider(provider)
+        self.provider_combo.currentIndexChanged.connect(self._on_provider_combo_changed)
+        action_row.addWidget(self.provider_combo)
+
         action_row.addStretch(1)
 
         self.btn_clear = QPushButton("清空")
@@ -247,7 +270,7 @@ class FloatingWindow(QWidget):
         self.btn_clear.clicked.connect(self._clear_all)
         action_row.addWidget(self.btn_clear)
 
-        self.btn_translate = QPushButton("翻译为多语言 (Ctrl+Enter)")
+        self.btn_translate = QPushButton("翻译 (Ctrl+Enter)")
         self.btn_translate.setObjectName("PrimaryBtn")
         self.btn_translate.clicked.connect(self._emit_translate)
         action_row.addWidget(self.btn_translate)
@@ -315,6 +338,19 @@ class FloatingWindow(QWidget):
 
         main_layout.addWidget(footer)
 
+    def _on_provider_combo_changed(self) -> None:
+        key = str(self.provider_combo.currentData() or "google_free")
+        self.provider_changed.emit(key)
+
+    def set_provider(self, provider: str) -> None:
+        target = (provider or "google_free").strip().lower()
+        idx = self.provider_combo.findData(target)
+        if idx < 0:
+            idx = 0
+        self.provider_combo.blockSignals(True)
+        self.provider_combo.setCurrentIndex(idx)
+        self.provider_combo.blockSignals(False)
+
     def _clear_all(self) -> None:
         self.source_editor.clear()
         self._current_source_text = ""
@@ -336,14 +372,16 @@ class FloatingWindow(QWidget):
         secs = int(self._record_seconds) % 60
         self.record_timer.setText(f"{mins:02d}:{secs:02d}")
 
-    def show_centered(self, target_title: str = "") -> None:
-        """Show window smartly centered on the screen containing the cursor."""
+    def _apply_target_hint(self, target_title: str) -> None:
         if target_title:
             trimmed = target_title if len(target_title) <= 22 else target_title[:21] + "…"
             self.target_hint.setText(f"目标：{trimmed}")
         else:
             self.target_hint.setText("")
 
+    def show_centered(self, target_title: str = "") -> None:
+        """Show window smartly centered on the screen containing the cursor."""
+        self._apply_target_hint(target_title)
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         if screen is not None:
             geo = screen.availableGeometry()
@@ -357,15 +395,44 @@ class FloatingWindow(QWidget):
         self.raise_()
         self.activateWindow()
 
+    def show_near_cursor(self, target_title: str = "") -> None:
+        """Show popover neatly anchored near the mouse cursor like a Tampermonkey bubble."""
+        self._apply_target_hint(target_title)
+        cursor = QCursor.pos()
+        screen = QGuiApplication.screenAt(cursor) or QGuiApplication.primaryScreen()
+        if screen is not None:
+            geo = screen.availableGeometry()
+            # Offset slightly right/below cursor, clamp strictly inside screen bounds.
+            x = cursor.x() + 18
+            y = cursor.y() + 18
+            if x + self.width() > geo.right() - 12:
+                x = cursor.x() - self.width() - 18
+            if y + self.height() > geo.bottom() - 12:
+                y = cursor.y() - self.height() - 18
+            x = max(geo.left() + 12, min(x, geo.right() - self.width() - 12))
+            y = max(geo.top() + 12, min(y, geo.bottom() - self.height() - 12))
+            self.move(x, y)
+
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
     def hide_and_dismiss(self) -> None:
         self.hide()
         self.dismissed.emit()
 
-    def set_config_flags(self, auto_enter: bool, include_original: bool) -> None:
+    def set_config_flags(
+        self,
+        auto_enter: bool,
+        include_original: bool,
+        provider: str | None = None,
+    ) -> None:
         self.auto_enter_checkbox.blockSignals(True)
         self.auto_enter_checkbox.setChecked(auto_enter)
         self.auto_enter_checkbox.blockSignals(False)
         self._include_original = include_original
+        if provider is not None:
+            self.set_provider(provider)
 
     def set_recording_state(self, recording: bool) -> None:
         self._is_recording = recording
@@ -386,7 +453,7 @@ class FloatingWindow(QWidget):
         else:
             self._timer.stop()
             self.level_meter.setValue(0)
-            self.record_status.setText("待机（按需要点右侧「开始录音」）")
+            self.record_status.setText("待机（需要语音时再点「开始录音」）")
             self.btn_record.setObjectName("PrimaryBtn")
             self.btn_record.setText("开始录音")
             self.btn_cancel_rec.setVisible(False)
@@ -404,10 +471,12 @@ class FloatingWindow(QWidget):
             self.record_status.setText(message)
             self.btn_translate.setEnabled(False)
             self.btn_record.setEnabled(False)
+            self.provider_combo.setEnabled(False)
         else:
-            self.record_status.setText("正在录音…" if self._is_recording else "待机（按需要点右侧「开始录音」）")
+            self.record_status.setText("正在录音…" if self._is_recording else "待机（需要语音时再点「开始录音」）")
             self.btn_translate.setEnabled(not self._is_recording)
             self.btn_record.setEnabled(True)
+            self.provider_combo.setEnabled(True)
 
     def set_source_text(self, text: str) -> None:
         self._current_source_text = text.strip()
@@ -542,15 +611,12 @@ class FloatingWindow(QWidget):
             self.hide_and_dismiss()
             return
 
-        # Function keys F1-F12 always trigger cards 1-12 directly.
         if Qt.Key.Key_F1 <= key <= Qt.Key.Key_F12 and self._try_trigger_digit(key):
             return
 
-        # Digit shortcuts 1-9 and 0 when not typing inside the editor.
         if not self.source_editor.hasFocus() and self._try_trigger_digit(key):
             return
 
-        # Alt+1..9 or Ctrl+1..9 works even while the editor is focused.
         if event.modifiers() & (Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.ControlModifier):
             if self._try_trigger_digit(key):
                 return

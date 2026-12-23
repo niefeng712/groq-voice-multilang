@@ -97,6 +97,7 @@ jobs:
             --collect-all sounddevice `
             --collect-binaries _sounddevice_data `
             --hidden-import src._version `
+            --hidden-import src.translator `
             --hidden-import src.updater `
             --hidden-import pynput.keyboard._win32 `
             --hidden-import pynput.mouse._win32 `
@@ -165,12 +166,12 @@ jobs:
           make_latest: "true"
           generate_release_notes: true
           body: |
-            ### Windows 桌面版 `v${{ steps.ver.outputs.version }}`
+            ### 文本语音多语言 · Windows 桌面版 `v${{ steps.ver.outputs.version }}`
             - 单文件：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe`
             - 便携压缩包：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip`（含 `config.example.json` 与中文说明，解压即可携带使用）
-            - 配置位置：直接存放在 **EXE 同目录 `config.json`**（若目录只读则回退至 `%APPDATA%`）。
-            - 快捷键行为：默认按下 `Alt+Space` **仅打开面板、不自动开启麦克风**；点击「开始录音」才录音。
-            - 回填操作：翻译完成后直接按 `1`～`9`（或点击卡片）立即填入原输入框，`0` 填原中文。
+            - 多服务翻译：默认 **Google 免费（免 Key）**，支持快速切换 **微软免费（免 Key） / Gemini API / Groq API**。
+            - 窗口与通知：已移除所有右下角系统弹窗通知；更新结果直接内嵌显示在设置窗口；弹窗仅在本软件内居中/靠前，不再强占整个桌面遮挡其他软件。
+            - 快捷键行为：默认按下 `Alt+Space` **自动抓取当前输入框中文并翻译（不自动开麦克风）**；按 `1`～`9` / `F1`～`F12` 直接替换回原输入框。
           files: |
             dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe
             dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip

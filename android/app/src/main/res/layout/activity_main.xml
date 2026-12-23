@@ -95,7 +95,7 @@
             android:layout_marginTop="10dp"
             android:background="@color/bg_input"
             android:gravity="top|start"
-            android:hint="直接输入中文，或点击「开始录音」说话…"
+            android:hint="直接输入中文，或在任意应用选中文字→文本语音多语言（默认 Google 免费免 Key）"
             android:inputType="textMultiLine"
             android:padding="10dp"
             android:textColor="@color/text_primary"
@@ -109,13 +109,12 @@
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
-            <TextView
+            <Spinner
+                android:id="@+id/spProvider"
                 android:layout_width="0dp"
-                android:layout_height="wrap_content"
+                android:layout_height="38dp"
                 android:layout_weight="1"
-                android:text="点击卡片复制，点分享发送至任意应用"
-                android:textColor="@color/text_secondary"
-                android:textSize="11sp" />
+                android:background="@color/bg_input" />
 
             <Button
                 android:id="@+id/btnClear"
@@ -131,7 +130,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="38dp"
                 android:backgroundTint="@color/accent_teal"
-                android:text="翻译为多语言"
+                android:text="翻译多语言"
                 android:textColor="#FFFFFF"
                 android:textSize="12sp" />
         </LinearLayout>

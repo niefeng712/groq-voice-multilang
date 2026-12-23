@@ -10,8 +10,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.View
+import android.widget.AdapterView
+import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.EditText
+import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -25,6 +28,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var config: AppConfig
     private val groqClient = GroqClient()
+    private val translatorClient = TranslatorClient()
     private val recorder = AudioRecorderHelper()
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -32,10 +36,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var tvTimer: TextView
     private lateinit var tvBanner: TextView
+    private lateinit var spProvider: Spinner
     private lateinit var btnRecord: Button
     private lateinit var btnTranslate: Button
     private lateinit var etSource: EditText
     private lateinit var adapter: TranslationAdapter
+    private var suppressProviderEvent = false
 
     private var recordStartMs = 0L
     private val timerRunnable = object : Runnable {
@@ -66,9 +72,33 @@ class MainActivity : AppCompatActivity() {
         tvStatus = findViewById(R.id.tvStatus)
         tvTimer = findViewById(R.id.tvTimer)
         tvBanner = findViewById(R.id.tvBanner)
+        spProvider = findViewById(R.id.spProvider)
         btnRecord = findViewById(R.id.btnRecord)
         btnTranslate = findViewById(R.id.btnTranslate)
         etSource = findViewById(R.id.etSource)
+
+        val providerAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            AppConfig.PROVIDER_LABELS
+        )
+        spProvider.adapter = providerAdapter
+        syncProviderSpinner()
+        spProvider.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                if (suppressProviderEvent) return
+                val chosen = AppConfig.PROVIDER_ORDER.getOrElse(position) { AppConfig.PROVIDER_GOOGLE_FREE }
+                if (chosen != config.translationProvider) {
+                    config.translationProvider = chosen
+                    val cur = etSource.text.toString().trim()
+                    if (cur.isNotEmpty() && !config.activeProviderNeedsKey()) {
+                        translateText(cur)
+                    }
+                }
+            }
+
+            override fun onNothingSelected(parent: AdapterView<*>?) = Unit
+        }
 
         findViewById<TextView>(R.id.tvVersion).text = "v${BuildConfig.VERSION_NAME}"
         findViewById<Button>(R.id.btnSettings).setOnClickListener {
@@ -99,10 +129,18 @@ class MainActivity : AppCompatActivity() {
         rv.adapter = adapter
 
         handleIncomingIntent(intent)
+    }
 
-        if (!config.hasApiKey()) {
-            showBanner("首次使用请点击右上角「设置」填入 Groq API Key（gsk_...）。")
-        }
+    override fun onResume() {
+        super.onResume()
+        syncProviderSpinner()
+    }
+
+    private fun syncProviderSpinner() {
+        val idx = AppConfig.PROVIDER_ORDER.indexOf(config.translationProvider).coerceAtLeast(0)
+        suppressProviderEvent = true
+        spProvider.setSelection(idx)
+        suppressProviderEvent = false
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -118,7 +156,7 @@ class MainActivity : AppCompatActivity() {
         val incoming = processText ?: sharedText
         if (!incoming.isNullOrBlank()) {
             etSource.setText(incoming.trim())
-            if (config.hasApiKey()) {
+            if (!config.activeProviderNeedsKey()) {
                 translateText(incoming.trim())
             }
             return
@@ -137,8 +175,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (!config.hasApiKey()) {
-            showBanner("尚未配置 Groq API Key，请先打开设置填写。")
-            startActivity(Intent(this, SettingsActivity::class.java))
+            showBanner("语音识别需要 Groq API Key；文字翻译可直接用 Google / 微软免费服务。")
             return
         }
         val granted = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) ==
@@ -204,23 +241,37 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun translateText(source: String) {
-        if (!config.hasApiKey()) {
-            showBanner("尚未配置 Groq API Key，请在设置中填写。")
+        val provider = config.translationProvider
+        if (config.activeProviderNeedsKey()) {
+            showBanner("当前所选翻译服务需要 API Key，可在上方切换「Google 免费 / 微软免费」或进入设置填写。")
             return
         }
         hideBanner()
-        tvStatus.text = "正在批量翻译多语言…"
+        val label = AppConfig.PROVIDER_LABELS.getOrElse(
+            AppConfig.PROVIDER_ORDER.indexOf(provider)
+        ) { provider }
+        tvStatus.text = "正在通过 $label 翻译…"
         btnRecord.isEnabled = false
         btnTranslate.isEnabled = false
 
         val langs = config.getLanguages()
         val includeOrig = config.includeOriginal
-        val apiKey = config.apiKey
-        val model = config.translationModel
+        val geminiKey = config.geminiApiKey
+        val geminiModel = config.geminiModel
+        val groqKey = config.apiKey
+        val groqModel = config.translationModel
 
         executor.execute {
             try {
-                val map = groqClient.translateBatch(source, langs, apiKey, model)
+                val map = translatorClient.translateBatch(
+                    provider = provider,
+                    sourceText = source,
+                    languages = langs,
+                    geminiApiKey = geminiKey,
+                    geminiModel = geminiModel,
+                    groqApiKey = groqKey,
+                    groqModel = groqModel
+                )
                 val entries = mutableListOf<TranslationEntry>()
                 for (lang in langs) {
                     if (!lang.enabled) continue

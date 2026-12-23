@@ -30,6 +30,12 @@ AVAILABLE_TRANSLATION_MODELS: list[str] = [
     "qwen/qwen3.8-27b",
 ]
 
+AVAILABLE_GEMINI_MODELS: list[str] = [
+    "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
+]
+
 DEFAULT_LANGUAGES: list[dict[str, Any]] = [
     {"code": "en", "name": "英语", "native_name": "English", "enabled": True},
     {"code": "ja", "name": "日语", "native_name": "日本語", "enabled": True},
@@ -46,6 +52,9 @@ DEFAULT_LANGUAGES: list[dict[str, Any]] = [
 ]
 
 DEFAULT_CONFIG: dict[str, Any] = {
+    "translation_provider": "google_free",  # "google_free" | "microsoft_free" | "gemini" | "groq"
+    "gemini_api_key": "",
+    "gemini_model": "gemini-2.5-flash",
     "groq_api_key": "",
     "whisper_model": "whisper-large-v3-turbo",
     "whisper_language": "zh",
@@ -54,6 +63,7 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "hotkey_mode": "toggle",  # "toggle" | "hold"
     "hotkey_auto_record": False,  # Default OFF: hotkey opens panel without turning on mic
     "hotkey_auto_capture": True,  # Default ON: hotkey grabs Chinese text from active input box & translates
+    "popup_near_cursor": True,  # Default ON: popover opens near cursor like a Tampermonkey bubble
     "include_original": True,
     "auto_enter": False,
     "restore_clipboard": True,
@@ -143,6 +153,9 @@ class LanguageItem:
 
 @dataclass
 class AppConfig:
+    translation_provider: str = "google_free"
+    gemini_api_key: str = ""
+    gemini_model: str = "gemini-2.5-flash"
     groq_api_key: str = ""
     whisper_model: str = "whisper-large-v3-turbo"
     whisper_language: str = "zh"
@@ -151,6 +164,7 @@ class AppConfig:
     hotkey_mode: str = "toggle"
     hotkey_auto_record: bool = False
     hotkey_auto_capture: bool = True
+    popup_near_cursor: bool = True
     include_original: bool = True
     auto_enter: bool = False
     restore_clipboard: bool = True
@@ -164,20 +178,47 @@ class AppConfig:
     )
 
     def effective_api_key(self) -> str:
-        """Return configured key, falling back to GROQ_API_KEY env var."""
+        """Return configured Groq key, falling back to GROQ_API_KEY env var."""
         key = self.groq_api_key.strip()
         if key:
             return key
         return os.environ.get("GROQ_API_KEY", "").strip()
 
+    def effective_gemini_api_key(self) -> str:
+        """Return configured Gemini key, falling back to GEMINI_API_KEY env var."""
+        key = self.gemini_api_key.strip()
+        if key:
+            return key
+        return os.environ.get("GEMINI_API_KEY", "").strip()
+
     def has_api_key(self) -> bool:
         return bool(self.effective_api_key())
+
+    def has_groq_key(self) -> bool:
+        return bool(self.effective_api_key())
+
+    def has_gemini_key(self) -> bool:
+        return bool(self.effective_gemini_api_key())
+
+    def active_provider_needs_key(self) -> bool:
+        p = (self.translation_provider or "google_free").strip().lower()
+        if p == "gemini":
+            return not self.has_gemini_key()
+        if p == "groq":
+            return not self.has_groq_key()
+        return False
 
     def enabled_languages(self) -> list[LanguageItem]:
         return [lang for lang in self.languages if lang.enabled and lang.code]
 
     def to_dict(self) -> dict[str, Any]:
+        provider = (self.translation_provider or "google_free").strip().lower()
+        if provider not in ("google_free", "microsoft_free", "gemini", "groq"):
+            provider = "google_free"
         return {
+            "translation_provider": provider,
+            "gemini_api_key": self.gemini_api_key.strip(),
+            "gemini_model": self.gemini_model.strip() or "gemini-2.5-flash",
             "groq_api_key": self.groq_api_key.strip(),
             "whisper_model": self.whisper_model.strip() or "whisper-large-v3-turbo",
             "whisper_language": self.whisper_language.strip() or "zh",
@@ -186,6 +227,7 @@ class AppConfig:
             "hotkey_mode": self.hotkey_mode if self.hotkey_mode in ("toggle", "hold") else "toggle",
             "hotkey_auto_record": bool(self.hotkey_auto_record),
             "hotkey_auto_capture": bool(self.hotkey_auto_capture),
+            "popup_near_cursor": bool(self.popup_near_cursor),
             "include_original": bool(self.include_original),
             "auto_enter": bool(self.auto_enter),
             "restore_clipboard": bool(self.restore_clipboard),
@@ -242,10 +284,17 @@ class AppConfig:
         if mode not in ("toggle", "hold"):
             mode = "toggle"
 
+        provider = str(data.get("translation_provider", "google_free")).strip().lower()
+        if provider not in ("google_free", "microsoft_free", "gemini", "groq"):
+            provider = "google_free"
+
         device = data.get("audio_device")
         device_str = str(device).strip() if device not in (None, "") else None
 
         return cls(
+            translation_provider=provider,
+            gemini_api_key=str(data.get("gemini_api_key", "")).strip(),
+            gemini_model=str(data.get("gemini_model", "gemini-2.5-flash")).strip() or "gemini-2.5-flash",
             groq_api_key=str(data.get("groq_api_key", "")).strip(),
             whisper_model=str(data.get("whisper_model", "whisper-large-v3-turbo")).strip() or "whisper-large-v3-turbo",
             whisper_language=str(data.get("whisper_language", "zh")).strip() or "zh",
@@ -254,6 +303,7 @@ class AppConfig:
             hotkey_mode=mode,
             hotkey_auto_record=bool(data.get("hotkey_auto_record", False)),
             hotkey_auto_capture=bool(data.get("hotkey_auto_capture", True)),
+            popup_near_cursor=bool(data.get("popup_near_cursor", True)),
             include_original=bool(data.get("include_original", True)),
             auto_enter=bool(data.get("auto_enter", False)),
             restore_clipboard=bool(data.get("restore_clipboard", True)),

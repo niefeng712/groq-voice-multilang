@@ -55,13 +55,14 @@ const SAMPLE_SOURCE = '你能帮我总结一下这个 PR 的主要改动吗？';
 
 const REPO_FILES = [
   { path: 'src/main.py', desc: '系统托盘、单实例锁、全局信号桥与异步任务编排' },
-  { path: 'src/config.py', desc: '%APPDATA% 配置原子读写、默认 12 语种与模型列表' },
-  { path: 'src/groq_client.py', desc: 'Whisper 语音转写与单次 JSON 对象批量翻译封装' },
+  { path: 'src/config.py', desc: '便携 config.json 原子读写、默认 12 语种与多服务配置' },
+  { path: 'src/translator.py', desc: '统一多服务翻译（Google 免费 / 微软免费 / Gemini / Groq）' },
+  { path: 'src/groq_client.py', desc: 'Groq Whisper 语音转写与 JSON 批量翻译封装' },
   { path: 'src/recorder.py', desc: 'sounddevice 内存 PCM16 WAV 录音与电平回调' },
   { path: 'src/hotkey.py', desc: 'pynput 全局快捷键（切换模式与按住说话）' },
-  { path: 'src/injector.py', desc: 'Windows HWND 焦点恢复、释放残留修饰键、Ctrl+V 回填与延时恢复剪贴板' },
-  { path: 'src/ui/floating_window.py', desc: 'PySide6 置顶无边框悬浮选择窗（1-9 / 0 快选）' },
-  { path: 'src/ui/settings_dialog.py', desc: 'API Key 连接测试、模型切换、快捷键录制与语言管理' },
+  { path: 'src/injector.py', desc: 'Windows HWND 焦点恢复、自动抓取输入框与 Ctrl+V 替换回填' },
+  { path: 'src/ui/floating_window.py', desc: 'PySide6 光标气泡浮窗（无系统置顶、1-9 / F1-F12 快选）' },
+  { path: 'src/ui/settings_dialog.py', desc: '多服务 API 测试、内嵌检查更新状态栏（无弹窗遮挡）' },
   { path: 'src/ui/icon.py', desc: 'QPainter 程序化绘制多尺寸托盘图标（录音中切为红色）' },
   { path: 'src/ui/styles.py', desc: '深色 slate PySide6 QSS 样式表' },
   { path: 'src/updater.py', desc: 'Windows EXE 客户端内检查更新（仅 exe-v*）、SHA256 校验与自动替换重启' },
@@ -104,6 +105,9 @@ export default function App() {
   const configJson = useMemo(() => {
     return JSON.stringify(
       {
+        translation_provider: 'google_free',
+        gemini_api_key: '',
+        gemini_model: 'gemini-2.5-flash',
         groq_api_key: '',
         whisper_model: whisperModel,
         whisper_language: 'zh',
@@ -112,6 +116,7 @@ export default function App() {
         hotkey_mode: hotkeyMode,
         hotkey_auto_record: false,
         hotkey_auto_capture: true,
+        popup_near_cursor: true,
         include_original: includeOriginal,
         auto_enter: autoEnter,
         restore_clipboard: restoreClipboard,
@@ -230,7 +235,7 @@ export default function App() {
             onClick={() => setActiveTab('preview')}
             className="text-left text-base font-semibold tracking-tight text-slate-100 whitespace-nowrap shrink-0 cursor-pointer"
           >
-            groq-voice-multilang
+            文本语音多语言
           </button>
 
           <nav className="flex items-center gap-6 text-sm">
@@ -284,19 +289,19 @@ export default function App() {
         {/* Compact Intro */}
         <section className="mb-10 flex flex-col gap-3 border-b border-slate-800/70 pb-8">
           <h1 className="max-w-3xl text-3xl font-semibold tracking-tight text-slate-50 [text-wrap:balance]">
-            Windows 系统级中文语音多语言回填工具
+            文本语音多语言 · 翻译回填工具
           </h1>
           <p className="max-w-3xl text-sm leading-6 text-slate-400">
-            已包含完整 Windows EXE（Python 3.11 + PySide6）与 Android APK（原生 Kotlin）双端源码及自动发布工作流。无论是手动运行 Actions 还是推送标签，均自动发布到 GitHub Release；两端版本号独立从 <span className="font-mono text-slate-200">v0.0.1</span> 开始，按 <span className="font-mono text-slate-200">0.0.9 → 0.1.0 → 0.9.9 → 1.0.0</span> 进位，互不影响。
+            默认启用 <strong>Google 免费翻译（免 Key）</strong>，支持一键切换 <strong>微软免费 / Gemini API / Groq API</strong>；已去除右下角弹窗与强行桌面置顶（仅在本软件窗口内保持子对话框靠前）。Windows EXE 与 Android APK 版本号各自独立从 <span className="font-mono text-slate-200">v0.0.1</span> 按 <span className="font-mono text-slate-200">0.0.9 → 0.1.0 → 0.9.9 → 1.0.0</span> 进位。
           </p>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-slate-400">
-            <span>Python 3.11+</span>
+            <span>Google / 微软免费免 Key</span>
             <span aria-hidden="true">·</span>
-            <span>PySide6 托盘与置顶浮窗</span>
+            <span>Gemini / Groq 可选</span>
+            <span aria-hidden="true">·</span>
+            <span>PySide6 光标浮窗（不遮挡其他软件）</span>
             <span aria-hidden="true">·</span>
             <span>Groq Whisper ({whisperModel})</span>
-            <span aria-hidden="true">·</span>
-            <span>单次 JSON 批量翻译 ({translationModel})</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{enabledLanguages.length} 个启用语种</span>
           </div>
@@ -310,7 +315,7 @@ export default function App() {
                 {/* Window Header */}
                 <div className="flex items-center justify-between border-b border-slate-800 bg-[#151b26] px-4 py-3 rounded-t-xl">
                   <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="text-sm font-semibold text-slate-100 whitespace-nowrap">Groq 语音多语言</span>
+                    <span className="text-sm font-semibold text-slate-100 whitespace-nowrap">文本语音多语言</span>
                     <span className="text-xs text-slate-400 truncate">· 目标：Google Gemini - Chrome</span>
                   </div>
                   <span className="font-mono text-xs text-slate-400 whitespace-nowrap shrink-0">{hotkey}</span>

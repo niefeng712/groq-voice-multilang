@@ -19,13 +19,17 @@ import java.util.concurrent.Executors
 class SettingsActivity : AppCompatActivity() {
 
     private lateinit var config: AppConfig
-    private val groqClient = GroqClient()
+    private val translatorClient = TranslatorClient()
     private val updater = AppUpdater()
     private val executor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    private lateinit var spProviderSetting: Spinner
+    private lateinit var etGeminiKey: EditText
+    private lateinit var spGeminiModel: Spinner
     private lateinit var etApiKey: EditText
     private lateinit var tvTestResult: TextView
+    private lateinit var tvUpdateStatus: TextView
     private lateinit var spWhisperModel: Spinner
     private lateinit var spTranslationModel: Spinner
     private lateinit var cbIncludeOriginal: CheckBox
@@ -37,14 +41,37 @@ class SettingsActivity : AppCompatActivity() {
         setContentView(R.layout.activity_settings)
 
         config = AppConfig(this)
+        spProviderSetting = findViewById(R.id.spProviderSetting)
+        etGeminiKey = findViewById(R.id.etGeminiKey)
+        spGeminiModel = findViewById(R.id.spGeminiModel)
         etApiKey = findViewById(R.id.etApiKey)
         tvTestResult = findViewById(R.id.tvTestResult)
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus)
         spWhisperModel = findViewById(R.id.spWhisperModel)
         spTranslationModel = findViewById(R.id.spTranslationModel)
         cbIncludeOriginal = findViewById(R.id.cbIncludeOriginal)
 
+        val providerAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            AppConfig.PROVIDER_LABELS
+        )
+        spProviderSetting.adapter = providerAdapter
+        val pIdx = AppConfig.PROVIDER_ORDER.indexOf(config.translationProvider).coerceAtLeast(0)
+        spProviderSetting.setSelection(pIdx)
+
+        etGeminiKey.setText(config.geminiApiKey)
         etApiKey.setText(config.apiKey)
         cbIncludeOriginal.isChecked = config.includeOriginal
+
+        val geminiAdapter = ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_dropdown_item,
+            AppConfig.GEMINI_MODELS
+        )
+        spGeminiModel.adapter = geminiAdapter
+        val gIdx = AppConfig.GEMINI_MODELS.indexOf(config.geminiModel)
+        if (gIdx >= 0) spGeminiModel.setSelection(gIdx)
 
         val whisperAdapter = ArrayAdapter(
             this,
@@ -83,11 +110,13 @@ class SettingsActivity : AppCompatActivity() {
         val btnToggleKey = findViewById<Button>(R.id.btnToggleKey)
         btnToggleKey.setOnClickListener {
             keyVisible = !keyVisible
-            etApiKey.inputType = if (keyVisible) {
+            val inputType = if (keyVisible) {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD
             } else {
                 InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
             }
+            etApiKey.inputType = inputType
+            etGeminiKey.inputType = inputType
             etApiKey.setSelection(etApiKey.text.length)
             btnToggleKey.text = if (keyVisible) "隐藏密钥" else "显示密钥"
         }
@@ -98,17 +127,26 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun testConnection() {
-        val key = etApiKey.text.toString().trim()
-        if (key.isEmpty()) {
-            tvTestResult.text = "请先填入 Groq API Key。"
-            return
+        val provider = AppConfig.PROVIDER_ORDER.getOrElse(spProviderSetting.selectedItemPosition) {
+            AppConfig.PROVIDER_GOOGLE_FREE
         }
-        tvTestResult.text = "正在验证连接…"
+        val geminiKey = etGeminiKey.text.toString().trim()
+        val geminiModel = spGeminiModel.selectedItem.toString()
+        val groqKey = etApiKey.text.toString().trim()
+        val groqModel = spTranslationModel.selectedItem.toString()
+
+        tvTestResult.text = "正在测试当前翻译服务…"
         executor.execute {
             try {
-                val count = groqClient.testApiKey(key)
+                val msg = translatorClient.testProvider(
+                    provider = provider,
+                    geminiApiKey = geminiKey,
+                    geminiModel = geminiModel,
+                    groqApiKey = groqKey,
+                    groqModel = groqModel
+                )
                 mainHandler.post {
-                    tvTestResult.text = "连接成功！可用模型数：$count"
+                    tvTestResult.text = msg
                 }
             } catch (exc: Exception) {
                 mainHandler.post {
@@ -124,6 +162,11 @@ class SettingsActivity : AppCompatActivity() {
             Toast.makeText(this, "请至少启用一种目标语言", Toast.LENGTH_SHORT).show()
             return
         }
+        config.translationProvider = AppConfig.PROVIDER_ORDER.getOrElse(spProviderSetting.selectedItemPosition) {
+            AppConfig.PROVIDER_GOOGLE_FREE
+        }
+        config.geminiApiKey = etGeminiKey.text.toString().trim()
+        config.geminiModel = spGeminiModel.selectedItem.toString()
         config.apiKey = etApiKey.text.toString().trim()
         config.whisperModel = spWhisperModel.selectedItem.toString()
         config.translationModel = spTranslationModel.selectedItem.toString()
@@ -134,18 +177,15 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun checkApkUpdate() {
-        Toast.makeText(this, "正在检查 apk-v* 最新版本…", Toast.LENGTH_SHORT).show()
+        tvUpdateStatus.text = "正在检查 apk-v* 最新版本…"
         executor.execute {
             try {
                 val info = updater.checkLatestApkRelease(BuildConfig.VERSION_NAME)
                 mainHandler.post {
                     if (info == null) {
-                        Toast.makeText(
-                            this,
-                            "当前 v${BuildConfig.VERSION_NAME} 已是最新 APK 版本",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        tvUpdateStatus.text = "当前 v${BuildConfig.VERSION_NAME} 已是最新 APK 版本。"
                     } else {
+                        tvUpdateStatus.text = "发现新版本 v${info.version}：${info.assetName}"
                         AlertDialog.Builder(this)
                             .setTitle("发现新版本 v${info.version}")
                             .setMessage("文件：${info.assetName}\n是否立即下载并安装更新？")
@@ -156,27 +196,28 @@ class SettingsActivity : AppCompatActivity() {
                 }
             } catch (exc: Exception) {
                 mainHandler.post {
-                    Toast.makeText(this, exc.message ?: "检查更新失败", Toast.LENGTH_LONG).show()
+                    tvUpdateStatus.text = exc.message ?: "检查更新失败"
                 }
             }
         }
     }
 
     private fun downloadAndInstall(info: ApkReleaseInfo) {
-        Toast.makeText(this, "正在下载 v${info.version}…", Toast.LENGTH_SHORT).show()
+        tvUpdateStatus.text = "正在下载 v${info.version}…"
         executor.execute {
             try {
                 val file = updater.downloadApk(this, info)
                 mainHandler.post {
                     try {
+                        tvUpdateStatus.text = "下载完成，正在调起安装器…"
                         updater.installApk(this, file)
                     } catch (exc: Exception) {
-                        Toast.makeText(this, "无法调起安装器：${exc.message}", Toast.LENGTH_LONG).show()
+                        tvUpdateStatus.text = "无法调起安装器：${exc.message}"
                     }
                 }
             } catch (exc: Exception) {
                 mainHandler.post {
-                    Toast.makeText(this, exc.message ?: "下载失败", Toast.LENGTH_LONG).show()
+                    tvUpdateStatus.text = exc.message ?: "下载失败"
                 }
             }
         }
