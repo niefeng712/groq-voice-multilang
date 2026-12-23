@@ -146,6 +146,12 @@ class HotkeyTests(unittest.TestCase):
             parse_hotkey("Ctrl+Alt")
         with self.assertRaises(ValueError):
             parse_hotkey("Ctrl+A+B")
+        with self.assertRaises(ValueError):
+            parse_hotkey("q")
+        with self.assertRaises(ValueError):
+            parse_hotkey("space")
+        with self.assertRaises(ValueError):
+            parse_hotkey("1")
 
     def test_hotkey_to_win32_mapping(self) -> None:
         from src.hotkey import hotkey_to_win32
@@ -255,7 +261,7 @@ class VersionRolloverAndIsolationTests(unittest.TestCase):
         self.assertIn("FileShare]::None", ps)
         self.assertIn("_MEIPASS*", ps)
         self.assertIn("app''s.exe", ps)
-        self.assertIn("Start-Process -FilePath $curExe", ps)
+        self.assertIn("Start-Process -FilePath $curExe -ArgumentList '--updated'", ps)
 
         vbs = build_vbs_launcher(ps_path)
         self.assertIn("WScript.Shell", vbs)

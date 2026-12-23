@@ -134,6 +134,12 @@ else:
         return False
 
 
+def _wait_and_send(delay_s: float, events: list[tuple[int, bool]]) -> bool:
+    if delay_s > 0:
+        time.sleep(delay_s)
+    return _send_key_sequence(events)
+
+
 class WindowInjector:
     """Captures the active Windows HWND and pastes translated text back into it."""
 
@@ -188,6 +194,22 @@ class WindowInjector:
             return hwnd
         except Exception:
             return self.target_hwnd
+
+    def get_active_external_hwnd(self) -> int:
+        """Return foreground HWND only if an external app window is ACTIVELY focused right now."""
+        if not IS_WINDOWS or win32gui is None:
+            return 0
+        try:
+            hwnd = int(win32gui.GetForegroundWindow() or 0)
+            if not self._is_valid_target_hwnd(hwnd):
+                return 0
+            title = str(win32gui.GetWindowText(hwnd) or "").strip()
+            with self._lock:
+                self._target_hwnd = hwnd
+                self._target_title = title
+            return hwnd
+        except Exception:
+            return 0
 
     def restore_focus(self, hwnd: int | None = None, wait_timeout: float = 0.45) -> bool:
         """Restore focus to the recorded HWND and actively wait until Windows confirms it."""
@@ -308,22 +330,53 @@ class WindowInjector:
             _send_key_sequence(releases)
             time.sleep(0.025)
 
+    def _wait_modifiers_released(self, timeout: float = 0.30) -> None:
+        """Wait briefly for user's physical hotkey modifiers (e.g. Alt in Alt+Q) to lift."""
+        if not IS_WINDOWS or win32api is None or win32con is None:
+            return
+        vks = (
+            win32con.VK_MENU,
+            win32con.VK_LMENU,
+            win32con.VK_RMENU,
+            win32con.VK_CONTROL,
+            win32con.VK_LCONTROL,
+            win32con.VK_RCONTROL,
+            win32con.VK_SHIFT,
+            win32con.VK_LSHIFT,
+            win32con.VK_RSHIFT,
+            win32con.VK_LWIN,
+            win32con.VK_RWIN,
+        )
+        deadline = time.monotonic() + max(0.05, timeout)
+        while time.monotonic() < deadline:
+            any_down = False
+            for vk in vks:
+                try:
+                    if win32api.GetAsyncKeyState(vk) & 0x8000:
+                        any_down = True
+                        break
+                except Exception:
+                    pass
+            if not any_down:
+                return
+            time.sleep(0.015)
+
     def _send_ctrl_combo(self, vk: int) -> None:
         if not IS_WINDOWS:
             return
-        ok = _send_key_sequence(
-            [
-                (_VK_CONTROL, False),
-                (vk, False),
-                (vk, True),
-                (_VK_CONTROL, True),
-            ]
+        # Send each phase separately with short sleeps so Chromium/Electron/IME
+        # reliably register Ctrl+A / Ctrl+C / Ctrl+V instead of dropping a batched event.
+        ok = (
+            _send_key_sequence([(_VK_CONTROL, False)])
+            and _wait_and_send(0.018, [(vk, False)])
+            and _wait_and_send(0.028, [(vk, True)])
+            and _wait_and_send(0.018, [(_VK_CONTROL, True)])
         )
         if not ok and win32api is not None and win32con is not None:
             win32api.keybd_event(_VK_CONTROL, 0, 0, 0)
             time.sleep(0.02)
             win32api.keybd_event(vk, 0, 0, 0)
-            time.sleep(0.025)
+            time.sleep(0.03)
             win32api.keybd_event(vk, 0, win32con.KEYEVENTF_KEYUP, 0)
             time.sleep(0.02)
             win32api.keybd_event(_VK_CONTROL, 0, win32con.KEYEVENTF_KEYUP, 0)
@@ -359,8 +412,13 @@ class WindowInjector:
             return "", False
 
         had_orig, orig_text = self._read_clipboard_text()
+        # Wait for the user's physical hotkey modifiers (e.g. Alt in Alt+Q / Alt+Space)
+        # to lift so Chrome receives clean Ctrl+C / Ctrl+A instead of Alt+Ctrl+C.
+        self._wait_modifiers_released(timeout=0.32)
         self._release_modifier_keys()
-        time.sleep(0.03)
+        if win32gui.GetForegroundWindow() != target:
+            self.restore_focus(target, wait_timeout=0.25)
+        time.sleep(0.04)
 
         captured = ""
         replace_all = False
@@ -368,7 +426,7 @@ class WindowInjector:
         # Step 1: Try copying highlighted selection first (leaves cursor intact if nothing selected).
         seq_before = self._clipboard_seq()
         self._send_ctrl_combo(_VK_C)
-        if self._wait_clipboard_change(seq_before, timeout=0.14):
+        if self._wait_clipboard_change(seq_before, timeout=0.22):
             has_text, text = self._read_clipboard_text()
             if has_text and text.strip():
                 captured = text.strip()
@@ -379,9 +437,9 @@ class WindowInjector:
             self._release_modifier_keys()
             seq_before = self._clipboard_seq()
             self._send_ctrl_combo(_VK_A)
-            time.sleep(0.06)
+            time.sleep(0.09)
             self._send_ctrl_combo(_VK_C)
-            if self._wait_clipboard_change(seq_before, timeout=0.18):
+            if self._wait_clipboard_change(seq_before, timeout=0.38):
                 has_text, text = self._read_clipboard_text()
                 if has_text and text.strip():
                     captured = text.strip()

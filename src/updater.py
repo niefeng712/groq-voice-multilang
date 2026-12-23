@@ -203,7 +203,7 @@ def build_ps_update_script(
             "  Get-ChildItem Env: | Where-Object { $_.Name -like '_MEIPASS*' -or $_.Name -like '_PYI*' } | ForEach-Object {",
             "    Remove-Item ('Env:' + $_.Name) -ErrorAction SilentlyContinue",
             "  }",
-            "  Start-Process -FilePath $curExe -WorkingDirectory $workDir",
+            "  Start-Process -FilePath $curExe -ArgumentList '--updated' -WorkingDirectory $workDir",
             "} else {",
             "  Write-Log 'ERROR: replace failed after retries; attempting rollback'",
             "  if ((-not (Test-Path -LiteralPath $curExe)) -and (Test-Path -LiteralPath $bakExe)) {",

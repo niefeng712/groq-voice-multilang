@@ -61,29 +61,48 @@ def _show_top_dialog(
 
 
 class _HotkeyEdit(QLineEdit):
-    """LineEdit that captures keyboard shortcuts directly when focused in capture mode."""
+    """Read-only shortcut box that captures key combinations cleanly without turning Alt+Q into bare 'q'."""
+
+    hint_changed = Signal(str, bool)  # (message, is_error)
 
     def __init__(self, initial: str = "Alt+Space", parent: QWidget | None = None) -> None:
         super().__init__(initial, parent)
         self._capturing = False
-        self.setPlaceholderText("例如：Alt+Space、Ctrl+Shift+V、F9")
+        self.setReadOnly(True)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setToolTip("点击此框或右侧「按键录制」，直接按下组合键（如 Alt+Q、Ctrl+Shift+Space、F9）")
+        self.setPlaceholderText("点击此处后按下组合键，如 Alt+Q、F9")
+
+    def mousePressEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        super().mousePressEvent(event)
+        self.set_capturing(True)
+
+    def focusOutEvent(self, event) -> None:  # type: ignore[no-untyped-def]
+        if self._capturing:
+            self.set_capturing(False)
+        super().focusOutEvent(event)
 
     def set_capturing(self, enabled: bool) -> None:
         self._capturing = enabled
         if enabled:
             self.setFocus()
-            self.setPlaceholderText("请按下你想设置的快捷键组合…（Esc 取消）")
+            self.setStyleSheet("border: 1px solid #2dd4bf; background-color: #102427; color: #ccfbf1;")
+            self.hint_changed.emit("正在录制：请直接按下组合键（如 Alt+Q、Ctrl+Shift+Space、F9），按 Esc 取消。", False)
         else:
-            self.setPlaceholderText("例如：Alt+Space、Ctrl+Shift+V、F9")
+            self.setStyleSheet("")
+            self.hint_changed.emit("", False)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
         if not self._capturing:
-            super().keyPressEvent(event)
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Space):
+                self.set_capturing(True)
+            event.accept()
             return
 
         key = event.key()
         if key == Qt.Key.Key_Escape:
             self.set_capturing(False)
+            event.accept()
             return
 
         if key in (
@@ -93,6 +112,7 @@ class _HotkeyEdit(QLineEdit):
             Qt.Key.Key_Meta,
             Qt.Key.Key_AltGr,
         ):
+            event.accept()
             return
 
         mods = event.modifiers()
@@ -121,9 +141,18 @@ class _HotkeyEdit(QLineEdit):
                 trigger = name
 
         if trigger:
-            parts.append(trigger)
-            self.setText("+".join(parts))
+            candidate = "+".join(parts + [trigger])
+            try:
+                parse_hotkey(candidate)
+                formatted = format_hotkey_display(candidate)
+            except ValueError as exc:
+                self.hint_changed.emit(str(exc), True)
+                event.accept()
+                return
+            self.setText(formatted)
             self.set_capturing(False)
+            self.hint_changed.emit(f"已录制快捷键：{formatted}（点底部「保存设置」生效）", False)
+        event.accept()
 
 
 class SettingsDialog(QDialog):
@@ -330,9 +359,15 @@ class SettingsDialog(QDialog):
         hk_row.addWidget(self.btn_capture_hk)
         layout.addRow("全局快捷键：", hk_row)
 
+        self.hotkey_hint_lbl = QLabel("")
+        self.hotkey_hint_lbl.setObjectName("SectionNote")
+        self.hotkey_hint_lbl.setWordWrap(True)
+        self.hotkey_edit.hint_changed.connect(self._on_hotkey_hint)
+        layout.addRow("", self.hotkey_hint_lbl)
+
         preset_row = QHBoxLayout()
         self.hotkey_preset_combo = QComboBox()
-        self.hotkey_preset_combo.addItem("快速选择预设快捷键…", "")
+        self.hotkey_preset_combo.addItem("自定义（点击上方输入框直接按组合键）", "__custom__")
         for p in PRESET_HOTKEYS:
             suffix = "（推荐，不冲突）" if p == "Alt+Q" else ""
             self.hotkey_preset_combo.addItem(f"{p}{suffix}", p)
@@ -383,11 +418,22 @@ class SettingsDialog(QDialog):
 
         return page
 
+    def _on_hotkey_hint(self, message: str, is_error: bool) -> None:
+        if not message:
+            return
+        self.hotkey_hint_lbl.setText(message)
+        color = "#fda4af" if is_error else "#5eead4"
+        self.hotkey_hint_lbl.setStyleSheet(f"color:{color}; font-size:11px;")
+
     def _apply_preset_hotkey(self) -> None:
         preset = str(self.hotkey_preset_combo.currentData() or "").strip()
+        if preset == "__custom__":
+            self.hotkey_edit.set_capturing(True)
+            return
         if preset:
             self.hotkey_edit.set_capturing(False)
             self.hotkey_edit.setText(preset)
+            self._on_hotkey_hint(f"已选预设：{preset}（点底部「保存设置」生效）", False)
 
     def _build_languages_tab(self) -> QWidget:
         page = QWidget()
@@ -488,6 +534,10 @@ class SettingsDialog(QDialog):
         self._refresh_mics(selected=cfg.audio_device)
 
         self.hotkey_edit.setText(cfg.hotkey)
+        p_idx = self.hotkey_preset_combo.findData(cfg.hotkey)
+        self.hotkey_preset_combo.blockSignals(True)
+        self.hotkey_preset_combo.setCurrentIndex(p_idx if p_idx >= 0 else 0)
+        self.hotkey_preset_combo.blockSignals(False)
         idx = self.mode_combo.findData(cfg.hotkey_mode)
         self.mode_combo.setCurrentIndex(idx if idx >= 0 else 0)
         self.popup_near_cursor_cb.setChecked(cfg.popup_near_cursor)

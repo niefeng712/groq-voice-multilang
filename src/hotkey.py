@@ -150,7 +150,17 @@ def parse_hotkey(hotkey_str: str) -> tuple[frozenset[str], str]:
     if len(trigger_keys) != 1:
         raise ValueError("快捷键需要包含一个主键（例如 Space、Q、F9）。")
 
-    return frozenset(modifiers), trigger_keys[0]
+    trigger = trigger_keys[0]
+    solo_allowed = (
+        (trigger.startswith("f") and trigger[1:].isdigit() and 1 <= int(trigger[1:]) <= 12)
+        or trigger in {"insert", "home", "end", "page_up", "page_down"}
+    )
+    if not modifiers and not solo_allowed:
+        raise ValueError(
+            f"单个按键「{trigger.upper()}」不能作为全局快捷键（会影响正常打字），请搭配 Alt / Ctrl / Shift / Win（例如 Alt+Q）或使用 F1–F12。"
+        )
+
+    return frozenset(modifiers), trigger
 
 
 def format_hotkey_display(hotkey_str: str) -> str:

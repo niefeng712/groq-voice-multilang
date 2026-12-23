@@ -91,7 +91,7 @@ class _SignalBridge(QObject):
 class VoiceTranslatorApp:
     """Coordinates tray icon, hotkey listener, recorder, multi-provider translator, and UI."""
 
-    def __init__(self, qt_app: QApplication) -> None:
+    def __init__(self, qt_app: QApplication, just_updated: bool = False) -> None:
         self._qt_app = qt_app
         self._qt_app.setQuitOnLastWindowClosed(False)
         self._logger = logging.getLogger("VoiceTranslatorApp")
@@ -140,6 +140,18 @@ class VoiceTranslatorApp:
         self._fg_timer.setInterval(250)
         self._fg_timer.timeout.connect(self._poll_foreground_window)
         self._fg_timer.start()
+
+        if just_updated:
+            QTimer.singleShot(250, self._show_updated_welcome)
+
+    def _show_updated_welcome(self) -> None:
+        self.open_panel()
+        self._window.show_banner(
+            f"已自动更新至最新版本 v{__version__}！",
+            kind="info",
+        )
+        self._window.raise_()
+        self._window.activateWindow()
 
     def _build_tray_menu(self) -> None:
         menu = QMenu()
@@ -281,20 +293,21 @@ class VoiceTranslatorApp:
             if self._recorder.is_recording:
                 self._stop_recording_and_process()
                 return
-            if not self._window.isVisible():
-                hwnd = self._injector.capture_foreground_window()
-                if cfg.hotkey_auto_capture and hwnd:
-                    def _capture_worker() -> None:
-                        text, replace_all = "", False
-                        try:
-                            text, replace_all = self._injector.capture_input_text(hwnd)
-                        except Exception:
-                            self._logger.exception("Auto-capture failed; opening panel anyway")
-                        finally:
-                            self._bridge.capture_done.emit(text, replace_all)
+            # Capture from whatever external app (e.g. Google Chrome) is actively focused right now,
+            # EVEN if our floating panel is already visible side-by-side on screen!
+            active_ext_hwnd = self._injector.get_active_external_hwnd()
+            if cfg.hotkey_auto_capture and active_ext_hwnd:
+                def _capture_worker() -> None:
+                    text, replace_all = "", False
+                    try:
+                        text, replace_all = self._injector.capture_input_text(active_ext_hwnd)
+                    except Exception:
+                        self._logger.exception("Auto-capture failed; opening panel anyway")
+                    finally:
+                        self._bridge.capture_done.emit(text, replace_all)
 
-                    threading.Thread(target=_capture_worker, daemon=True).start()
-                    return
+                threading.Thread(target=_capture_worker, daemon=True).start()
+                return
             self._replace_all_on_inject = False
             self.open_panel()
             return
@@ -311,6 +324,11 @@ class VoiceTranslatorApp:
             self._window.set_source_text(text)
             if not self._config_mgr.config.active_provider_needs_key():
                 self._start_translation(text)
+        else:
+            self._window.show_banner(
+                "未抓取到输入框文字：请先点进输入框（或选中文字）后再按快捷键，也可以直接在此输入。",
+                kind="info",
+            )
 
     def _on_hotkey_released(self) -> None:
         if self._settings_open:
@@ -728,7 +746,8 @@ def main() -> int:
     server = QLocalServer()
     server.listen(SINGLE_INSTANCE_KEY)
 
-    controller = VoiceTranslatorApp(app)
+    just_updated = "--updated" in sys.argv[1:]
+    controller = VoiceTranslatorApp(app, just_updated=just_updated)
 
     def _on_new_instance() -> None:
         conn = server.nextPendingConnection()
