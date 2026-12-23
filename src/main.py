@@ -225,12 +225,19 @@ class VoiceTranslatorApp:
             self.open_panel()
 
     def _poll_foreground_window(self) -> None:
-        if not self._window.isVisible() and not self._settings_open:
-            self._injector.capture_foreground_window()
+        # Always track external foreground windows even when our panel is visible side-by-side,
+        # so clicking Google Chrome updates target immediately instead of staying stuck on an old folder.
+        if self._settings_open:
+            return
+        prev_hwnd = self._injector.target_hwnd
+        prev_title = self._injector.target_title
+        hwnd = self._injector.capture_foreground_window()
+        title = self._injector.target_title
+        if self._window.isVisible() and (hwnd != prev_hwnd or title != prev_title):
+            self._window.update_target_hint(title)
 
     def _capture_target_if_needed(self) -> None:
-        if not self._window.isVisible():
-            self._injector.capture_foreground_window()
+        self._injector.capture_foreground_window()
 
     def _show_window(self) -> None:
         cfg = self._config_mgr.config
@@ -480,6 +487,7 @@ class VoiceTranslatorApp:
         cfg = self._config_mgr.config
         replace_all = self._replace_all_on_inject
         self._replace_all_on_inject = False
+        # Hide floating window BEFORE restoring focus to target HWND.
         self._window.hide()
         QApplication.processEvents()
 

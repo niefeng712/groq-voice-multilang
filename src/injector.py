@@ -39,7 +39,7 @@ else:
     win32gui = None  # type: ignore[assignment]
     win32process = None  # type: ignore[assignment]
 
-# Windows shell/taskbar classes that must never overwrite the user's real target window.
+# Windows shell/taskbar/popup classes that must never overwrite the user's real target window.
 _IGNORED_WINDOW_CLASSES = frozenset(
     {
         "Shell_TrayWnd",
@@ -51,6 +51,9 @@ _IGNORED_WINDOW_CLASSES = frozenset(
         "WorkerW",
         "TaskListThumbnailWnd",
         "MultitaskingViewFrame",
+        "tooltips_class32",
+        "ComboLBox",
+        "#32768",
     }
 )
 

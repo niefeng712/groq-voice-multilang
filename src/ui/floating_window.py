@@ -379,6 +379,10 @@ class FloatingWindow(QWidget):
         else:
             self.target_hint.setText("")
 
+    def update_target_hint(self, target_title: str) -> None:
+        """Live-update the target window label in the header without moving/stealing focus."""
+        self._apply_target_hint(target_title)
+
     def show_centered(self, target_title: str = "") -> None:
         """Show window smartly centered on the screen containing the cursor."""
         self._apply_target_hint(target_title)
