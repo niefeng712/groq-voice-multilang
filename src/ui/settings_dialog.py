@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QDialog,
+    QFileDialog,
     QFormLayout,
     QFrame,
     QHBoxLayout,
@@ -34,9 +35,11 @@ from src.config import (
     DEFAULT_LANGUAGES,
     AppConfig,
     LanguageItem,
+    get_config_dir,
     get_config_path,
 )
 from src.hotkey import PRESET_HOTKEYS, format_hotkey_display, parse_hotkey
+from src.local_asr import ASR_PROVIDER_LABELS, ASR_PROVIDER_ORDER, discover_local_models
 from src.recorder import list_input_devices
 from src.translator import PROVIDER_LABELS, PROVIDER_ORDER, MultiTranslatorClient, TranslationError
 from src.ui.icon import create_app_icon
@@ -176,7 +179,7 @@ class SettingsDialog(QDialog):
             | Qt.WindowType.Dialog
         )
         self.setWindowModality(Qt.WindowModality.ApplicationModal)
-        self.resize(620, 610)
+        self.resize(640, 680)
         self.setStyleSheet(SETTINGS_DIALOG_QSS)
 
         self._config = config
@@ -327,7 +330,35 @@ class SettingsDialog(QDialog):
         self.whisper_combo = QComboBox()
         self.whisper_combo.setEditable(True)
         self.whisper_combo.addItems(AVAILABLE_WHISPER_MODELS)
-        layout.addRow("语音识别 (Whisper)：", self.whisper_combo)
+        layout.addRow("云端 Whisper 模型：", self.whisper_combo)
+
+        # Local offline ASR controls
+        self.asr_provider_combo = QComboBox()
+        for key in ASR_PROVIDER_ORDER:
+            self.asr_provider_combo.addItem(ASR_PROVIDER_LABELS.get(key, key), key)
+        layout.addRow("语音识别方式：", self.asr_provider_combo)
+
+        model_dir_row = QHBoxLayout()
+        self.local_model_dir_edit = QLineEdit()
+        self.local_model_dir_edit.setPlaceholderText("留空默认使用 EXE 同目录 models 文件夹")
+        model_dir_row.addWidget(self.local_model_dir_edit, 1)
+
+        btn_browse_models = QPushButton("浏览…")
+        btn_browse_models.clicked.connect(self._browse_local_models_dir)
+        model_dir_row.addWidget(btn_browse_models)
+
+        btn_refresh_models = QPushButton("刷新模型")
+        btn_refresh_models.clicked.connect(lambda: self._refresh_local_models())
+        model_dir_row.addWidget(btn_refresh_models)
+        layout.addRow("本地模型目录：", model_dir_row)
+
+        self.local_model_combo = QComboBox()
+        layout.addRow("本地识别模型：", self.local_model_combo)
+
+        self.local_model_status_lbl = QLabel("")
+        self.local_model_status_lbl.setObjectName("SectionNote")
+        self.local_model_status_lbl.setWordWrap(True)
+        layout.addRow("", self.local_model_status_lbl)
 
         # Microphone device
         mic_row = QHBoxLayout()
@@ -531,6 +562,11 @@ class SettingsDialog(QDialog):
         self.timeout_spin.setValue(cfg.request_timeout)
         self._update_provider_hint()
 
+        asr_idx = self.asr_provider_combo.findData(cfg.asr_provider)
+        self.asr_provider_combo.setCurrentIndex(asr_idx if asr_idx >= 0 else 0)
+        self.local_model_dir_edit.setText(cfg.local_model_dir)
+        self._refresh_local_models(selected=cfg.local_model_name)
+
         self._refresh_mics(selected=cfg.audio_device)
 
         self.hotkey_edit.setText(cfg.hotkey)
@@ -562,6 +598,48 @@ class SettingsDialog(QDialog):
         else:
             self.test_status_lbl.setText("使用 Groq API 一次 JSON 批量翻译，请在下方填写 Groq API Key。")
             self.test_status_lbl.setStyleSheet("color:#8b9bb4;")
+
+    def _browse_local_models_dir(self) -> None:
+        start_dir = self.local_model_dir_edit.text().strip() or str(get_config_dir())
+        picked = QFileDialog.getExistingDirectory(self, "选择本地语音模型目录", start_dir)
+        if picked:
+            self.local_model_dir_edit.setText(picked)
+            self._refresh_local_models()
+
+    def _refresh_local_models(self, selected: str | None = None) -> None:
+        current = selected if selected is not None else str(self.local_model_combo.currentData() or "")
+        custom_dir = self.local_model_dir_edit.text().strip()
+        scan_dir = custom_dir if custom_dir else str(get_config_dir() / "models")
+        models = discover_local_models(scan_dir)
+
+        self.local_model_combo.clear()
+        self.local_model_combo.addItem("自动选择最佳模型（优先 SenseVoice）", "")
+
+        supported_count = 0
+        for model in models:
+            if model.supported:
+                supported_count += 1
+                self.local_model_combo.addItem(model.display_label(), model.name)
+            else:
+                self.local_model_combo.addItem(f"{model.name} [暂不支持]", model.name)
+
+        if current:
+            idx = self.local_model_combo.findData(current)
+            if idx >= 0:
+                self.local_model_combo.setCurrentIndex(idx)
+
+        if supported_count > 0:
+            names = "、".join(m.name for m in models if m.supported)
+            self.local_model_status_lbl.setText(f"已在 {scan_dir} 检测到 {supported_count} 个可用本地模型：{names}")
+            self.local_model_status_lbl.setStyleSheet("color:#5eead4; font-size:11px;")
+        elif models:
+            self.local_model_status_lbl.setText(f"目录 {scan_dir} 中有文件夹，但未识别出 ONNX 或 model.bin 模型文件。")
+            self.local_model_status_lbl.setStyleSheet("color:#fda4af; font-size:11px;")
+        else:
+            self.local_model_status_lbl.setText(
+                f"未在 {scan_dir} 检测到模型（可将 sensevoice / whisper-base / whisper-small 放入该目录，或点「浏览…」选择原目录）。"
+            )
+            self.local_model_status_lbl.setStyleSheet("color:#8b9bb4; font-size:11px;")
 
     def _refresh_mics(self, selected: str | None = None) -> None:
         current = selected if selected is not None else self.mic_combo.currentData()
@@ -726,6 +804,9 @@ class SettingsDialog(QDialog):
             gemini_api_key=self.gemini_key_edit.text().strip(),
             gemini_model=self.gemini_model_combo.currentText().strip() or "gemini-2.5-flash",
             groq_api_key=self.key_edit.text().strip(),
+            asr_provider=str(self.asr_provider_combo.currentData() or "auto"),
+            local_model_dir=self.local_model_dir_edit.text().strip(),
+            local_model_name=str(self.local_model_combo.currentData() or ""),
             whisper_model=self.whisper_combo.currentText().strip() or "whisper-large-v3-turbo",
             whisper_language=self._config.whisper_language or "zh",
             translation_model=self.translation_combo.currentText().strip() or "openai/gpt-oss-20b",

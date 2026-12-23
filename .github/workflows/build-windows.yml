@@ -32,7 +32,7 @@ concurrency:
 jobs:
   build-windows:
     runs-on: windows-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
 
     steps:
       - name: Checkout repository with full tag history
@@ -91,12 +91,16 @@ jobs:
             --clean `
             --onefile `
             --noconsole `
-            --name "groq-voice-multilang-v$ver-windows" `
+            --name "text-voice-multilang-v$ver-windows" `
             --icon assets/icon.ico `
             --paths . `
             --collect-all sounddevice `
             --collect-binaries _sounddevice_data `
+            --collect-all sherpa_onnx `
+            --collect-all faster_whisper `
+            --collect-all ctranslate2 `
             --hidden-import src._version `
+            --hidden-import src.local_asr `
             --hidden-import src.translator `
             --hidden-import src.updater `
             --hidden-import pynput.keyboard._win32 `
@@ -113,7 +117,7 @@ jobs:
         shell: pwsh
         run: |
           $ver = "${{ steps.ver.outputs.version }}"
-          $exeName = "groq-voice-multilang-v$ver-windows.exe"
+          $exeName = "text-voice-multilang-v$ver-windows.exe"
           $exePath = "dist/$exeName"
           if (-not (Test-Path $exePath)) {
             throw "Build failed: $exePath not found."
@@ -122,8 +126,8 @@ jobs:
           Write-Host "Built $exePath ($sizeMB MB)"
 
           # Build portable zip containing EXE + config template + README
-          $zipDir = "dist/portable_pkg/groq-voice-multilang-v$ver"
-          $zipName = "groq-voice-multilang-v$ver-windows-portable.zip"
+          $zipDir = "dist/portable_pkg/text-voice-multilang-v$ver"
+          $zipName = "text-voice-multilang-v$ver-windows-portable.zip"
           $zipPath = "dist/$zipName"
           New-Item -ItemType Directory -Force -Path $zipDir | Out-Null
           Copy-Item $exePath "$zipDir/$exeName"
@@ -140,10 +144,10 @@ jobs:
       - name: Upload EXE and portable ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-exe
+          name: text-voice-multilang-v${{ steps.ver.outputs.version }}-windows-exe
           path: |
-            dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe
-            dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip
+            dist/text-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe
+            dist/text-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip
             dist/SHA256SUMS.txt
             config.example.json
           if-no-files-found: error
@@ -167,13 +171,13 @@ jobs:
           generate_release_notes: true
           body: |
             ### 文本语音多语言 · Windows 桌面版 `v${{ steps.ver.outputs.version }}`
-            - 单文件：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe`
-            - 便携压缩包：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip`（含 `config.example.json` 与中文说明，解压即可携带使用）
+            - 单文件：`text-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe`（已去 Groq 命名前缀，与旧版客户端内自动更新兼容）
+            - 便携压缩包：`text-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip`（含 `config.example.json` 与中文说明，解压即可携带使用）
+            - 本地离线语音识别：将 `sensevoice`、`whisper-base`、`whisper-small` 放入 EXE 同目录 `models\` 文件夹（或在设置中指定模型目录），免 Groq API Key 离线监听识别；已内置 `sherpa-onnx` 与 `faster-whisper` 引擎。
             - 多服务翻译：默认 **Google 免费（免 Key）**，支持快速切换 **微软免费（免 Key） / Gemini API / Groq API**。
-            - 窗口与通知：已移除所有右下角系统弹窗通知；更新结果直接内嵌显示在设置窗口；弹窗仅在本软件内居中/靠前，不再强占整个桌面遮挡其他软件。
-            - 快捷键行为：默认按下 `Alt+Space` **自动抓取当前输入框中文并翻译（不自动开麦克风）**；按 `1`～`9` / `F1`～`F12` 直接替换回原输入框。
+            - 快捷键与抓取：原生 Win32 `RegisterHotKey` 拦截 `Alt+Space`；快捷键框仅录制组合键避免误存单字母；在外部窗口聚焦时按快捷键自动抓取输入框中文并翻译。
           files: |
-            dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe
-            dist/groq-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip
+            dist/text-voice-multilang-v${{ steps.ver.outputs.version }}-windows.exe
+            dist/text-voice-multilang-v${{ steps.ver.outputs.version }}-windows-portable.zip
             dist/SHA256SUMS.txt
             config.example.json

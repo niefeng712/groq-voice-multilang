@@ -55,7 +55,8 @@ const SAMPLE_SOURCE = '你能帮我总结一下这个 PR 的主要改动吗？';
 
 const REPO_FILES = [
   { path: 'src/main.py', desc: '系统托盘、单实例锁、全局信号桥与异步任务编排' },
-  { path: 'src/config.py', desc: '便携 config.json 原子读写、默认 12 语种与多服务配置' },
+  { path: 'src/config.py', desc: '便携 config.json 原子读写、默认 12 语种与本地模型配置' },
+  { path: 'src/local_asr.py', desc: '本地离线语音识别（SenseVoice ONNX / Whisper ONNX / faster-whisper）' },
   { path: 'src/translator.py', desc: '统一多服务翻译（Google 免费 / 微软免费 / Gemini / Groq）' },
   { path: 'src/groq_client.py', desc: 'Groq Whisper 语音转写与 JSON 批量翻译封装' },
   { path: 'src/recorder.py', desc: 'sounddevice 内存 PCM16 WAV 录音与电平回调' },
@@ -109,6 +110,9 @@ export default function App() {
         gemini_api_key: '',
         gemini_model: 'gemini-2.5-flash',
         groq_api_key: '',
+        asr_provider: 'auto',
+        local_model_dir: '',
+        local_model_name: '',
         whisper_model: whisperModel,
         whisper_language: 'zh',
         translation_model: translationModel,
@@ -301,7 +305,7 @@ export default function App() {
             <span aria-hidden="true">·</span>
             <span>PySide6 光标浮窗（不遮挡其他软件）</span>
             <span aria-hidden="true">·</span>
-            <span>Groq Whisper ({whisperModel})</span>
+            <span>本地离线模型 (SenseVoice / Whisper)</span>
             <span aria-hidden="true">·</span>
             <span className="tabular-nums">{enabledLanguages.length} 个启用语种</span>
           </div>
@@ -744,8 +748,8 @@ export default function App() {
                 <h2 className="text-sm font-semibold text-slate-100">双端独立 Release 与自动更新</h2>
                 <ol className="space-y-2.5 text-xs leading-5 text-slate-300">
                   <li>1. 同步至 <span className="font-mono text-slate-100">niefeng712/groq-voice-multilang</span>，并确保 Workflow permissions 为 <span className="font-mono text-slate-100">Read and write permissions</span>。</li>
-                  <li>2. 手动在 Actions 运行 <span className="font-mono text-slate-100">Build Windows EXE</span> 或 <span className="font-mono text-slate-100">Build Android APK</span>，无需手打标签即可自动递增版本号、创建 Tag 并发布 GitHub Release。</li>
-                  <li>3. Windows EXE 使用 <span className="font-mono text-slate-100">exe-v*</span>、Android APK 使用 <span className="font-mono text-slate-100">apk-v*</span>，两端均支持在应用内检查更新并严格只检测对应平台。</li>
+                  <li>2. 手动在 Actions 运行 <span className="font-mono text-slate-100">Build Windows EXE</span> 或 <span className="font-mono text-slate-100">Build Android APK</span>，产物已重命名为 <span className="font-mono text-slate-100">text-voice-multilang-v*</span>。</li>
+                  <li>3. Windows EXE 使用 <span className="font-mono text-slate-100">exe-v*</span>、Android APK 使用 <span className="font-mono text-slate-100">apk-v*</span>，两端均支持在应用内检查更新并兼容旧版覆盖升级。</li>
                 </ol>
                 <div className="relative">
                   <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-[#0c1017] p-3 font-mono text-xs text-slate-200">

@@ -14,3 +14,8 @@ pynput>=1.7.7
 # Clipboard fallback & Windows window focus/paste automation
 pyperclip>=1.9.0
 pywin32>=306; sys_platform == "win32"
+
+# Offline local speech recognition (SenseVoice ONNX, Whisper ONNX, faster-whisper CTranslate2)
+sherpa-onnx>=1.10.30
+faster-whisper>=1.1.0
+

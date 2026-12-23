@@ -169,7 +169,7 @@ jobs:
             echo "Build failed: $SRC_APK not found" >&2
             exit 1
           fi
-          APK_NAME="groq-voice-multilang-v${VER}-android.apk"
+          APK_NAME="text-voice-multilang-v${VER}-android.apk"
           cp "$SRC_APK" "$OUT_DIR/$APK_NAME"
           (cd "$OUT_DIR" && sha256sum "$APK_NAME" > SHA256SUMS.txt)
           ls -lh "$OUT_DIR"
@@ -178,9 +178,9 @@ jobs:
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: groq-voice-multilang-v${{ steps.ver.outputs.version }}-android-apk
+          name: text-voice-multilang-v${{ steps.ver.outputs.version }}-android-apk
           path: |
-            dist-android/groq-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk
+            dist-android/text-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk
             dist-android/SHA256SUMS.txt
           if-no-files-found: error
 
@@ -202,11 +202,11 @@ jobs:
           make_latest: "false"
           generate_release_notes: true
           body: |
-            ### Android APK 版 `v${{ steps.ver.outputs.version }}`（versionCode `${{ steps.ver.outputs.version_code }}`）
-            - 文件：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk`
+            ### 文本语音多语言 · Android APK 版 `v${{ steps.ver.outputs.version }}`（versionCode `${{ steps.ver.outputs.version_code }}`）
+            - 文件：`text-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk`（已去 Groq 命名前缀；内部包名保持不变，可直接覆盖升级旧版）
             - 版本序列：独立于 Windows EXE，按 `v0.0.1 → ... → v0.0.9 → v0.1.0 → ... → v0.9.9 → v1.0.0` 自动递增。
-            - 签名方式：`${{ steps.sign.outputs.mode }}`（配置 GitHub Secrets `ANDROID_KEYSTORE_BASE64` 等后可保持固定签名覆盖升级）。
+            - 签名方式：`${{ steps.sign.outputs.mode }}`（复用永久加密签名实现免卸载覆盖升级）。
             - 客户端内更新：在设置页点击「检查 APK 更新」即可检测 `apk-v*` 新版本并下载安装。
           files: |
-            dist-android/groq-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk
+            dist-android/text-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk
             dist-android/SHA256SUMS.txt

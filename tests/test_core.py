@@ -23,6 +23,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.gemini_model, "gemini-2.5-flash")
         self.assertTrue(cfg.popup_near_cursor)
         self.assertFalse(cfg.active_provider_needs_key())
+        self.assertEqual(cfg.asr_provider, "auto")
+        self.assertEqual(cfg.local_model_dir, "")
+        self.assertEqual(cfg.local_model_name, "")
         self.assertEqual(cfg.whisper_model, "whisper-large-v3-turbo")
         self.assertEqual(cfg.whisper_language, "zh")
         self.assertEqual(cfg.translation_model, "openai/gpt-oss-20b")
@@ -44,6 +47,9 @@ class ConfigTests(unittest.TestCase):
             mgr = ConfigManager(path=path)
             cfg = mgr.config
             cfg.groq_api_key = "gsk_test_placeholder"
+            cfg.asr_provider = "local"
+            cfg.local_model_dir = "E:/文本翻译/models"
+            cfg.local_model_name = "sensevoice"
             cfg.hotkey = "Ctrl+Shift+Space"
             cfg.auto_enter = True
             cfg.languages.append(LanguageItem(code="nl", name="荷兰语", native_name="Nederlands"))
@@ -51,6 +57,9 @@ class ConfigTests(unittest.TestCase):
 
             reloaded = ConfigManager(path=path).config
             self.assertEqual(reloaded.groq_api_key, "gsk_test_placeholder")
+            self.assertEqual(reloaded.asr_provider, "local")
+            self.assertEqual(reloaded.local_model_dir, "E:/文本翻译/models")
+            self.assertEqual(reloaded.local_model_name, "sensevoice")
             self.assertEqual(reloaded.hotkey, "Ctrl+Shift+Space")
             self.assertTrue(reloaded.auto_enter)
             self.assertEqual(len(reloaded.languages), 13)
@@ -227,7 +236,7 @@ class VersionRolloverAndIsolationTests(unittest.TestCase):
                 "prerelease": False,
                 "assets": [
                     {
-                        "name": "groq-voice-multilang-v0.1.0-windows.exe",
+                        "name": "text-voice-multilang-v0.1.0-windows.exe",
                         "browser_download_url": "https://example.com/app.exe",
                         "size": 2000,
                     },
@@ -354,6 +363,80 @@ class MultiTranslatorTests(unittest.TestCase):
         client = MultiTranslatorClient(session=session)
         out = client.translate_batch("groq", "嗨", self._sample_langs(), groq_api_key="gsk_demo")
         self.assertEqual(out, {"en": "Hi", "ja": "やあ"})
+
+
+class LocalASRTests(unittest.TestCase):
+    def test_discover_and_pick_models(self) -> None:
+        from src.local_asr import discover_local_models, pick_preferred_model
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "models"
+            # SenseVoice ONNX inside a nested extracted subfolder
+            sv_dir = root / "sensevoice" / "nested"
+            sv_dir.mkdir(parents=True)
+            (sv_dir / "model.int8.onnx").write_bytes(b"onnx")
+            (sv_dir / "tokens.txt").write_text("tok\n", encoding="utf-8")
+
+            # Whisper small as faster-whisper CTranslate2
+            ws_dir = root / "whisper-small"
+            ws_dir.mkdir(parents=True)
+            (ws_dir / "model.bin").write_bytes(b"bin")
+            (ws_dir / "config.json").write_text("{}", encoding="utf-8")
+
+            # Whisper base as Whisper ONNX
+            wb_dir = root / "whisper-base"
+            wb_dir.mkdir(parents=True)
+            (wb_dir / "tiny-encoder.int8.onnx").write_bytes(b"enc")
+            (wb_dir / "tiny-decoder.int8.onnx").write_bytes(b"dec")
+            (wb_dir / "tiny-tokens.txt").write_text("tok\n", encoding="utf-8")
+
+            # Unsupported PyTorch & empty folders
+            pt_dir = root / "legacy-pt"
+            pt_dir.mkdir(parents=True)
+            (pt_dir / "model.pt").write_bytes(b"pt")
+            (root / "empty-dir").mkdir(parents=True)
+
+            models = discover_local_models(root)
+            by_name = {m.name: m for m in models}
+            self.assertEqual(by_name["sensevoice"].kind, "sensevoice_onnx")
+            self.assertTrue(by_name["sensevoice"].supported)
+            self.assertEqual(by_name["whisper-small"].kind, "whisper_ct2")
+            self.assertTrue(by_name["whisper-small"].supported)
+            self.assertEqual(by_name["whisper-base"].kind, "whisper_onnx")
+            self.assertTrue(by_name["whisper-base"].supported)
+            self.assertEqual(by_name["legacy-pt"].kind, "whisper_pt")
+            self.assertFalse(by_name["legacy-pt"].supported)
+            self.assertEqual(by_name["empty-dir"].kind, "unknown")
+            self.assertFalse(by_name["empty-dir"].supported)
+
+            # Auto-pick prefers sensevoice
+            picked = pick_preferred_model(models)
+            self.assertIsNotNone(picked)
+            assert picked is not None
+            self.assertEqual(picked.name, "sensevoice")
+
+            # Explicit preference selects whisper-small
+            picked_ws = pick_preferred_model(models, "whisper-small")
+            self.assertIsNotNone(picked_ws)
+            assert picked_ws is not None
+            self.assertEqual(picked_ws.name, "whisper-small")
+
+            # Missing or unsupported preference falls back to best supported model
+            picked_fb = pick_preferred_model(models, "legacy-pt")
+            self.assertIsNotNone(picked_fb)
+            assert picked_fb is not None
+            self.assertEqual(picked_fb.name, "sensevoice")
+
+            # Pointing directly at a single model folder also works
+            direct = discover_local_models(ws_dir)
+            self.assertEqual(len(direct), 1)
+            self.assertEqual(direct[0].kind, "whisper_ct2")
+
+    def test_discover_missing_dir_returns_empty(self) -> None:
+        from src.local_asr import discover_local_models
+
+        self.assertEqual(discover_local_models("/nonexistent/path/to/models"), [])
+        self.assertEqual(discover_local_models(""), [])
 
 
 if __name__ == "__main__":

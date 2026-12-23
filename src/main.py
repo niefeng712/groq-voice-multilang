@@ -2,8 +2,9 @@
 
 Runs quietly in the system tray (zero bottom-right toast popups), listens for the
 global hotkey, optionally captures text from the active input box, translates via
-Google Free / Microsoft Free / Gemini / Groq (plus Groq Whisper for voice), and
-replaces the selected language back into the previously active window.
+Google Free / Microsoft Free / Gemini / Groq (plus local offline ASR models or
+Groq Whisper for voice), and replaces the selected language back into the
+previously active window.
 """
 
 from __future__ import annotations
@@ -30,6 +31,13 @@ from src.config import ConfigManager, get_log_path
 from src.groq_client import GroqAPIError, GroqClient
 from src.hotkey import GlobalHotkeyManager
 from src.injector import WindowInjector
+from src.local_asr import (
+    LocalASRError,
+    LocalASRManager,
+    LocalModelInfo,
+    discover_local_models,
+    pick_preferred_model,
+)
 from src.recorder import AudioRecorder, RecorderError
 from src.translator import PROVIDER_LABELS, MultiTranslatorClient, TranslationError
 from src.ui.floating_window import FloatingWindow
@@ -98,6 +106,7 @@ class VoiceTranslatorApp:
 
         self._config_mgr = ConfigManager()
         self._groq = GroqClient()
+        self._local_asr = LocalASRManager()
         self._translator = MultiTranslatorClient()
         self._injector = WindowInjector()
         self._updater = WindowsUpdater()
@@ -343,15 +352,30 @@ class VoiceTranslatorApp:
         else:
             self._start_recording()
 
+    def _resolve_local_model(self) -> LocalModelInfo | None:
+        cfg = self._config_mgr.config
+        if cfg.asr_provider == "groq":
+            return None
+        models = discover_local_models(cfg.effective_models_dir())
+        return pick_preferred_model(models, cfg.local_model_name)
+
     def _start_recording(self) -> None:
         self._capture_target_if_needed()
         cfg = self._config_mgr.config
         self._window.set_config_flags(cfg.auto_enter, cfg.include_original, cfg.translation_provider)
         self._show_window()
 
-        if not cfg.has_groq_key():
+        local_model = self._resolve_local_model()
+        if cfg.asr_provider == "local" and local_model is None:
             self._window.show_banner(
-                "语音转写（Whisper）需要填写 Groq API Key；文字输入翻译可直接使用 Google / 微软免费服务。",
+                f"未检测到可用本地模型（当前目录：{cfg.effective_models_dir()}）。请放入 sensevoice / whisper-base / whisper-small 或在设置中选择模型目录。",
+                kind="error",
+                show_settings_btn=True,
+            )
+            return
+        if local_model is None and not cfg.has_groq_key():
+            self._window.show_banner(
+                f"未检测到本地语音模型（{cfg.effective_models_dir()}），且未填写 Groq API Key。可放入本地模型免 Key 离线识别，或点击设置填写 Groq Key。",
                 kind="error",
                 show_settings_btn=True,
             )
@@ -371,6 +395,8 @@ class VoiceTranslatorApp:
         self._window.set_recording_state(True)
         self._tray.setIcon(self._icon_recording)
         self._update_tray_tooltip()
+        if local_model is not None:
+            self._window.show_banner(f"正在录音 · 将使用本地离线模型识别：{local_model.name}", kind="info")
 
     def cancel_recording(self) -> None:
         if self._recorder.is_recording:
@@ -393,10 +419,45 @@ class VoiceTranslatorApp:
             return
 
         cfg = self._config_mgr.config
+        local_model = self._resolve_local_model()
+
+        if local_model is not None:
+            req_id = self._next_request_id()
+            self._window.hide_banner()
+            self._window.set_busy_status(f"正在使用本地模型识别：{local_model.name}…")
+
+            def _local_worker() -> None:
+                try:
+                    text = self._local_asr.transcribe_wav_bytes(
+                        wav_bytes=wav_bytes,
+                        model_info=local_model,
+                        language=cfg.whisper_language,
+                    )
+                    if self._is_latest_request(req_id):
+                        self._bridge.transcribe_ok.emit(text)
+                except LocalASRError as exc:
+                    if self._is_latest_request(req_id):
+                        self._bridge.transcribe_error.emit(str(exc), True)
+                except Exception as exc:
+                    self._logger.exception("Unexpected local transcription error")
+                    if self._is_latest_request(req_id):
+                        self._bridge.transcribe_error.emit(f"本地语音识别异常：{exc}", True)
+
+            threading.Thread(target=_local_worker, daemon=True).start()
+            return
+
+        if cfg.asr_provider == "local":
+            self._window.show_banner(
+                f"未检测到可用本地模型（{cfg.effective_models_dir()}），请检查模型目录设置。",
+                kind="error",
+                show_settings_btn=True,
+            )
+            return
+
         api_key = cfg.effective_api_key()
         if not api_key:
             self._window.show_banner(
-                "语音识别需要 Groq API Key，请点击打开设置填写。",
+                "未检测到本地语音模型且未填写 Groq API Key，请点击设置配置。",
                 kind="error",
                 show_settings_btn=True,
             )

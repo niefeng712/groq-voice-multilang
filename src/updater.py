@@ -97,7 +97,7 @@ def find_latest_exe_release(
             name=str(rel.get("name", tag)),
             body=str(rel.get("body", "")),
             html_url=str(rel.get("html_url", "")),
-            asset_name=str(exe_asset.get("name", "groq-voice-multilang.exe")),
+            asset_name=str(exe_asset.get("name", "text-voice-multilang.exe")),
             asset_url=download_url,
             asset_size=int(exe_asset.get("size", 0) or 0),
             sha256_url=sha_url,

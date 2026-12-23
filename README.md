@@ -22,7 +22,10 @@
 4. **默认内置 12 语种（全部显示真实编号 `1`～`12`）**：
    英语 (`en`)、日语 (`ja`)、韩语 (`ko`)、法语 (`fr`)、德语 (`de`)、西班牙语 (`es`)、葡萄牙语 (`pt`)、俄语 (`ru`)、阿拉伯语 (`ar`)、意大利语 (`it`)、泰语 (`th`)、越南语 (`vi`)。
    支持增删、启用/禁用、调整排序，并保留「填入原中文」（快捷键 `0`）。
-5. **便携本地配置**：
+5. **本地离线语音识别（免 Groq Key）**：
+   - 将已有的 `sensevoice`、`whisper-base`、`whisper-small` 三个模型文件夹放到 **EXE 同目录 `models\`**（例如 `E:\文本翻译\models\`），或在「设置 → 本地模型目录」直接浏览选中原目录，即可免 Groq API Key 离线监听转写；
+   - 自动识别 `sherpa-onnx`（`model.int8.onnx` / `model.onnx` + `tokens.txt` 或 Whisper encoder/decoder ONNX）及 `faster-whisper`（`model.bin` + `config.json`）。
+6. **便携本地配置**：
    - 打包为 EXE 后，配置与日志默认保存在 **EXE 同目录 `config.json` / `app.log`**（若目录只读则回退到 `%APPDATA%\groq-voice-multilang\`）。
    - 仓库不包含任何 API Key，仅提供 `config.example.json`。
 
@@ -39,7 +42,8 @@ groq-voice-multilang/
 │   └── next_version.py        # 双端独立十进制进位版本号计算
 ├── src/
 │   ├── main.py                # 入口、托盘、单实例锁、信号桥与异步流程编排
-│   ├── config.py              # 便携 config.json 读写（多服务 / 12 语种）
+│   ├── config.py              # 便携 config.json 读写（多服务 / 本地模型 / 12 语种）
+│   ├── local_asr.py           # 本地离线模型扫描与推理（SenseVoice / Whisper ONNX / faster-whisper）
 │   ├── translator.py          # 统一翻译客户端（Google 免费 / 微软免费 / Gemini / Groq）
 │   ├── groq_client.py         # Groq Whisper 语音转写封装
 │   ├── recorder.py            # sounddevice 内存 PCM16 WAV 录音与电平回调
@@ -67,7 +71,9 @@ groq-voice-multilang/
 <EXE 所在目录>\app.log
 ```
 
-GitHub Release 会同时发布单文件 `.exe` 和便携版 `groq-voice-multilang-vX.Y.Z-windows-portable.zip`（内含 `.exe`、`config.example.json` 和 `README.md`）。
+GitHub Release 会同时发布单文件 `text-voice-multilang-vX.Y.Z-windows.exe` 和便携版 `text-voice-multilang-vX.Y.Z-windows-portable.zip`（内含 `.exe`、`config.example.json` 和 `README.md`）。Android 端发布文件为 `text-voice-multilang-vX.Y.Z-android.apk`。
+
+> **关于 Android APK 使用本地模型**：`sensevoice` + `whisper-base` + `whisper-small` 三个模型合计约 800MB～1.5GB+，不适合直接打包进 APK（下载、更新和安装都会过于臃肿）。Android 端推荐继续使用轻量的云端 Groq Whisper；如后续需要纯离线，更合理的方式是在 App 内通过 `sherpa-onnx` **一次性导入单个轻量 `sensevoice` INT8 模型文件夹**，而不是每次发版重新打包进 APK。
 
 **获取 Groq API Key**：前往 Groq Console 创建 `gsk_` 开头的密钥。首次启动工具时会自动弹出「设置 → API 与模型」，填入后点击「测试连接」验证通过再保存即可。
 
@@ -109,11 +115,15 @@ pyinstaller `
   --clean `
   --onefile `
   --noconsole `
-  --name groq-voice-multilang `
+  --name text-voice-multilang `
   --icon assets/icon.ico `
   --paths . `
   --collect-all sounddevice `
   --collect-binaries _sounddevice_data `
+  --collect-all sherpa_onnx `
+  --collect-all faster_whisper `
+  --collect-all ctranslate2 `
+  --hidden-import src.local_asr `
   --hidden-import pynput.keyboard._win32 `
   --hidden-import pynput.mouse._win32 `
   --hidden-import win32api `
@@ -125,7 +135,7 @@ pyinstaller `
   src/main.py
 ```
 
-打包完成后，可执行文件位于：`dist/groq-voice-multilang.exe`。
+打包完成后，可执行文件位于：`dist/text-voice-multilang.exe`。
 
 ## GitHub Actions 自动打包、独立版本递增与 Release 发布
 

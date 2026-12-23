@@ -56,6 +56,9 @@ DEFAULT_CONFIG: dict[str, Any] = {
     "gemini_api_key": "",
     "gemini_model": "gemini-2.5-flash",
     "groq_api_key": "",
+    "asr_provider": "auto",  # "auto" | "local" | "groq"
+    "local_model_dir": "",  # Empty means <exe_dir>/models
+    "local_model_name": "",  # Empty means auto-pick best supported model
     "whisper_model": "whisper-large-v3-turbo",
     "whisper_language": "zh",
     "translation_model": "openai/gpt-oss-20b",
@@ -157,6 +160,9 @@ class AppConfig:
     gemini_api_key: str = ""
     gemini_model: str = "gemini-2.5-flash"
     groq_api_key: str = ""
+    asr_provider: str = "auto"
+    local_model_dir: str = ""
+    local_model_name: str = ""
     whisper_model: str = "whisper-large-v3-turbo"
     whisper_language: str = "zh"
     translation_model: str = "openai/gpt-oss-20b"
@@ -211,15 +217,27 @@ class AppConfig:
     def enabled_languages(self) -> list[LanguageItem]:
         return [lang for lang in self.languages if lang.enabled and lang.code]
 
+    def effective_models_dir(self) -> Path:
+        raw = (self.local_model_dir or "").strip()
+        if raw:
+            return Path(raw).expanduser()
+        return get_config_dir() / "models"
+
     def to_dict(self) -> dict[str, Any]:
         provider = (self.translation_provider or "google_free").strip().lower()
         if provider not in ("google_free", "microsoft_free", "gemini", "groq"):
             provider = "google_free"
+        asr_provider = (self.asr_provider or "auto").strip().lower()
+        if asr_provider not in ("auto", "local", "groq"):
+            asr_provider = "auto"
         return {
             "translation_provider": provider,
             "gemini_api_key": self.gemini_api_key.strip(),
             "gemini_model": self.gemini_model.strip() or "gemini-2.5-flash",
             "groq_api_key": self.groq_api_key.strip(),
+            "asr_provider": asr_provider,
+            "local_model_dir": self.local_model_dir.strip(),
+            "local_model_name": self.local_model_name.strip(),
             "whisper_model": self.whisper_model.strip() or "whisper-large-v3-turbo",
             "whisper_language": self.whisper_language.strip() or "zh",
             "translation_model": self.translation_model.strip() or "openai/gpt-oss-20b",
@@ -288,6 +306,10 @@ class AppConfig:
         if provider not in ("google_free", "microsoft_free", "gemini", "groq"):
             provider = "google_free"
 
+        asr_provider = str(data.get("asr_provider", "auto")).strip().lower()
+        if asr_provider not in ("auto", "local", "groq"):
+            asr_provider = "auto"
+
         device = data.get("audio_device")
         device_str = str(device).strip() if device not in (None, "") else None
 
@@ -296,6 +318,9 @@ class AppConfig:
             gemini_api_key=str(data.get("gemini_api_key", "")).strip(),
             gemini_model=str(data.get("gemini_model", "gemini-2.5-flash")).strip() or "gemini-2.5-flash",
             groq_api_key=str(data.get("groq_api_key", "")).strip(),
+            asr_provider=asr_provider,
+            local_model_dir=str(data.get("local_model_dir", "")).strip(),
+            local_model_name=str(data.get("local_model_name", "")).strip(),
             whisper_model=str(data.get("whisper_model", "whisper-large-v3-turbo")).strip() or "whisper-large-v3-turbo",
             whisper_language=str(data.get("whisper_language", "zh")).strip() or "zh",
             translation_model=str(data.get("translation_model", "openai/gpt-oss-20b")).strip() or "openai/gpt-oss-20b",
