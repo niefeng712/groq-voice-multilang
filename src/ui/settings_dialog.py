@@ -25,6 +25,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from src import __version__
 from src.config import (
     AVAILABLE_TRANSLATION_MODELS,
     AVAILABLE_WHISPER_MODELS,
@@ -111,6 +112,7 @@ class SettingsDialog(QDialog):
     """Modal settings dialog persisted via ConfigManager."""
 
     _test_result = Signal(bool, str)
+    update_check_requested = Signal()
 
     def __init__(
         self,
@@ -163,6 +165,14 @@ class SettingsDialog(QDialog):
         root.addWidget(path_note)
 
         btn_row = QHBoxLayout()
+        ver_lbl = QLabel(f"当前版本：v{__version__}")
+        ver_lbl.setObjectName("SectionNote")
+        btn_row.addWidget(ver_lbl)
+
+        btn_check_update = QPushButton("检查更新")
+        btn_check_update.clicked.connect(self.update_check_requested.emit)
+        btn_row.addWidget(btn_check_update)
+
         btn_row.addStretch(1)
         btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)

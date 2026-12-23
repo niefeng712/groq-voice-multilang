@@ -23,6 +23,7 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 
+from src import __version__
 from src.config import ConfigManager, get_log_path
 from src.groq_client import GroqAPIError, GroqClient
 from src.hotkey import GlobalHotkeyManager
@@ -31,6 +32,7 @@ from src.recorder import AudioRecorder, RecorderError
 from src.ui.floating_window import FloatingWindow
 from src.ui.icon import create_app_icon
 from src.ui.settings_dialog import SettingsDialog
+from src.updater import ReleaseInfo, UpdateError, WindowsUpdater
 
 SINGLE_INSTANCE_KEY = "groq-voice-multilang-single-instance-v1"
 
@@ -56,6 +58,8 @@ class _SignalBridge(QObject):
     translate_ok = Signal(str, dict)
     translate_error = Signal(str, bool)
     inject_done = Signal(bool, str)
+    update_checked = Signal(object, str)  # (ReleaseInfo | None, error_msg)
+    update_downloaded = Signal(str, str)  # (exe_path, error_msg)
 
 
 class VoiceTranslatorApp:
@@ -69,8 +73,10 @@ class VoiceTranslatorApp:
         self._config_mgr = ConfigManager()
         self._groq = GroqClient()
         self._injector = WindowInjector()
+        self._updater = WindowsUpdater()
         self._bridge = _SignalBridge()
         self._settings_open = False
+        self._update_busy = False
         self._request_seq = 0
         self._seq_lock = threading.Lock()
 
@@ -110,6 +116,9 @@ class VoiceTranslatorApp:
         act_rec.triggered.connect(self.toggle_recording)
 
         menu.addSeparator()
+        act_update = menu.addAction(f"检查更新 (v{__version__})")
+        act_update.triggered.connect(lambda: self.check_for_updates(silent_if_latest=False))
+
         act_settings = menu.addAction("设置")
         act_settings.triggered.connect(lambda: self.open_settings(first_run=False))
 
@@ -139,6 +148,8 @@ class VoiceTranslatorApp:
         self._bridge.translate_ok.connect(self._on_translate_ok)
         self._bridge.translate_error.connect(self._on_api_error)
         self._bridge.inject_done.connect(self._on_inject_done)
+        self._bridge.update_checked.connect(self._on_update_checked)
+        self._bridge.update_downloaded.connect(self._on_update_downloaded)
 
         self._window.record_toggle_requested.connect(self.toggle_recording)
         self._window.cancel_record_requested.connect(self.cancel_recording)
@@ -419,6 +430,7 @@ class VoiceTranslatorApp:
             if self._recorder.is_recording:
                 self.cancel_recording()
             dialog = SettingsDialog(self._config_mgr.config, first_run=first_run)
+            dialog.update_check_requested.connect(lambda: self.check_for_updates(silent_if_latest=False))
             if dialog.exec() == SettingsDialog.DialogCode.Accepted and dialog.result_config is not None:
                 self._config_mgr.save(dialog.result_config)
                 cfg = self._config_mgr.config
@@ -433,6 +445,88 @@ class VoiceTranslatorApp:
                 )
         finally:
             self._settings_open = False
+
+    def check_for_updates(self, silent_if_latest: bool = False) -> None:
+        if self._update_busy:
+            return
+        self._update_busy = True
+        if not silent_if_latest:
+            self._tray.showMessage(
+                "检查更新",
+                f"当前版本 v{__version__}，正在查询 GitHub Release…",
+                QSystemTrayIcon.MessageIcon.Information,
+                2500,
+            )
+
+        def _worker() -> None:
+            try:
+                info = self._updater.check_for_update(__version__)
+                self._bridge.update_checked.emit(info, "")
+            except UpdateError as exc:
+                self._bridge.update_checked.emit(None, str(exc))
+            except Exception as exc:
+                self._bridge.update_checked.emit(None, f"检查更新异常：{exc}")
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_checked(self, info: object, error_msg: str) -> None:
+        self._update_busy = False
+        if error_msg:
+            QMessageBox.warning(None, "检查更新失败", error_msg)
+            return
+        if info is None or not isinstance(info, ReleaseInfo):
+            QMessageBox.information(
+                None,
+                "已是最新版本",
+                f"当前 Windows EXE 版本 v{__version__} 已是最新。",
+            )
+            return
+
+        answer = QMessageBox.question(
+            None,
+            "发现新版本",
+            f"检测到 Windows EXE 新版本：v{info.version}（当前 v{__version__}）\n"
+            f"文件：{info.asset_name}\n\n"
+            "是否立即下载并自动更新重启？",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self._update_busy = True
+        self._tray.showMessage(
+            "正在下载更新",
+            f"正在下载 v{info.version}，完成后将自动重启…",
+            QSystemTrayIcon.MessageIcon.Information,
+            4000,
+        )
+
+        def _download_worker() -> None:
+            try:
+                path = self._updater.download_update(info)
+                self._bridge.update_downloaded.emit(str(path), "")
+            except UpdateError as exc:
+                self._bridge.update_downloaded.emit("", str(exc))
+            except Exception as exc:
+                self._bridge.update_downloaded.emit("", f"下载更新失败：{exc}")
+
+        threading.Thread(target=_download_worker, daemon=True).start()
+
+    def _on_update_downloaded(self, exe_path_str: str, error_msg: str) -> None:
+        self._update_busy = False
+        if error_msg or not exe_path_str:
+            QMessageBox.warning(None, "更新失败", error_msg or "未下载到更新文件。")
+            return
+        try:
+            self._updater.apply_exe_update(Path(exe_path_str))
+            self.quit()
+        except UpdateError as exc:
+            QMessageBox.information(
+                None,
+                "已下载更新文件",
+                f"{exc}\n\n新版本已下载至：\n{exe_path_str}",
+            )
 
     def quit(self) -> None:
         try:

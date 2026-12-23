@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg_canvas">#0B0F16</color>
+    <color name="bg_surface">#151B26</color>
+    <color name="bg_card">#171E2B</color>
+    <color name="bg_input">#0C1017</color>
+    <color name="border_subtle">#263142</color>
+    <color name="accent_teal">#0F766E</color>
+    <color name="accent_teal_bright">#2DD4BF</color>
+    <color name="accent_record">#BE123C</color>
+    <color name="text_primary">#F1F5F9</color>
+    <color name="text_secondary">#94A3B8</color>
+    <color name="text_error">#FDA4AF</color>
+</resources>

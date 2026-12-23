@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Groq 语音多语言</string>
+    <string name="settings_title">设置</string>
+    <string name="tile_label">Groq 语音翻译</string>
+</resources>

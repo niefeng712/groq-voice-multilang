@@ -153,5 +153,71 @@ class RecorderTests(unittest.TestCase):
             self.assertEqual(wf.getnframes(), 1600)
 
 
+class VersionRolloverAndIsolationTests(unittest.TestCase):
+    def test_base10_rollover_rules(self) -> None:
+        from scripts.next_version import bump_base10, compute_next_version, compute_version_code
+
+        self.assertEqual(compute_next_version([], prefix="exe-v"), ("0.0.1", "exe-v0.0.1"))
+        self.assertEqual(bump_base10((0, 0, 1)), (0, 0, 2))
+        self.assertEqual(bump_base10((0, 0, 8)), (0, 0, 9))
+        self.assertEqual(bump_base10((0, 0, 9)), (0, 1, 0))
+        self.assertEqual(bump_base10((0, 1, 9)), (0, 2, 0))
+        self.assertEqual(bump_base10((0, 9, 9)), (1, 0, 0))
+        self.assertEqual(bump_base10((1, 9, 9)), (2, 0, 0))
+        self.assertEqual(compute_version_code((0, 0, 1)), 1)
+        self.assertEqual(compute_version_code((0, 0, 9)), 9)
+        self.assertEqual(compute_version_code((0, 1, 0)), 10)
+        self.assertEqual(compute_version_code((0, 9, 9)), 99)
+        self.assertEqual(compute_version_code((1, 0, 0)), 100)
+
+    def test_exe_and_apk_versions_are_independent(self) -> None:
+        from scripts.next_version import compute_next_version
+
+        mixed_tags = ["exe-v0.0.9", "apk-v0.0.2", "v1.2.3", "exe-v0.0.3"]
+        self.assertEqual(compute_next_version(mixed_tags, prefix="exe-v"), ("0.1.0", "exe-v0.1.0"))
+        self.assertEqual(compute_next_version(mixed_tags, prefix="apk-v"), ("0.0.3", "apk-v0.0.3"))
+
+        only_exe = ["exe-v0.9.9"]
+        self.assertEqual(compute_next_version(only_exe, prefix="exe-v"), ("1.0.0", "exe-v1.0.0"))
+        self.assertEqual(compute_next_version(only_exe, prefix="apk-v"), ("0.0.1", "apk-v0.0.1"))
+
+    def test_updater_ignores_apk_releases(self) -> None:
+        from src.updater import find_latest_exe_release
+
+        releases = [
+            {
+                "tag_name": "apk-v1.0.0",
+                "name": "Android APK v1.0.0",
+                "draft": False,
+                "prerelease": False,
+                "assets": [{"name": "app.apk", "browser_download_url": "https://example.com/a.apk", "size": 100}],
+            },
+            {
+                "tag_name": "exe-v0.1.0",
+                "name": "Windows EXE v0.1.0",
+                "draft": False,
+                "prerelease": False,
+                "assets": [
+                    {
+                        "name": "groq-voice-multilang-v0.1.0-windows.exe",
+                        "browser_download_url": "https://example.com/app.exe",
+                        "size": 2000,
+                    },
+                    {
+                        "name": "SHA256SUMS.txt",
+                        "browser_download_url": "https://example.com/SHA256SUMS.txt",
+                        "size": 100,
+                    },
+                ],
+            },
+        ]
+        found = find_latest_exe_release(releases, current_version="0.0.9")
+        self.assertIsNotNone(found)
+        assert found is not None
+        self.assertEqual(found.tag, "exe-v0.1.0")
+        self.assertEqual(found.version, "0.1.0")
+        self.assertIsNone(find_latest_exe_release(releases, current_version="0.1.0"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -133,17 +133,42 @@ pyinstaller `
 
 打包完成后，可执行文件位于：`dist/groq-voice-multilang.exe`。
 
-## GitHub Actions 自动打包与发布 Release
+## GitHub Actions 自动打包、独立版本递增与 Release 发布
 
-仓库已内置 `.github/workflows/build-windows.yml`：
+仓库内置两个完全独立的自动化工作流，**无论是手动点击 `Run workflow` 还是推送标签，都会自动创建 GitHub Release 并附带安装包与 `SHA256SUMS.txt`**：
 
-- **手动构建**：进入 GitHub 仓库 → `Actions` → `Build Windows EXE` → `Run workflow`，完成后在 Artifacts 中下载 `groq-voice-multilang-windows-exe`。
-- **自动发布 Release**：推送以 `v` 开头的标签即可自动编译 `.exe`、生成 `SHA256SUMS.txt` 并创建 GitHub Release：
+1. **Windows EXE**（`.github/workflows/build-windows.yml`）
+   - 标签前缀：`exe-v*`，从 `exe-v0.0.1` 开始；
+   - 自动十进制进位递增：`v0.0.1` → … → `v0.0.9` → **`v0.1.0`** → … → `v0.9.9` → **`v1.0.0`**；
+   - **客户端内直接更新**：右键托盘「检查更新」或打开「设置 → 检查更新」，只会检测 `exe-v*` 新版本，下载并校验 SHA256 后自动替换重启。
+2. **Android APK**（`.github/workflows/build-android.yml`）
+   - 标签前缀：`apk-v*`，从 `apk-v0.0.1` 开始；
+   - 同样按 `v0.0.1` → … → `v0.0.9` → **`v0.1.0`** → … → `v0.9.9` → **`v1.0.0`** 独立递增，与 EXE **互不影响**；
+   - **应用内更新**：在 Android 设置页点击「检查 APK 更新」，仅检测 `apk-v*` 新版本并调起系统安装器更新；
+   - 源码位于 `android/`，支持 Groq Whisper 中文语音转写、单次 JSON 多语言翻译、卡片点击复制/分享、下拉快捷磁贴（Quick Settings Tile）及系统选中文字菜单（`PROCESS_TEXT`）。
+
+### 触发发布方式
+
+- **推荐（全自动递增）**：在 GitHub 仓库 → `Actions` 中分别运行 `Build Windows EXE` 或 `Build Android APK`（留空 `version_override` 即自动算好下一版本号、打标签并发布 Release）。
+- **手动标签触发**：
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+# 仅发布 Windows EXE
+git tag exe-v0.0.1
+git push origin exe-v0.0.1
+
+# 仅发布 Android APK（版本与 EXE 完全独立）
+git tag apk-v0.0.1
+git push origin apk-v0.0.1
 ```
+
+### Android 固定签名说明（可选）
+
+未配置 Secrets 时，CI 会自动生成临时签名证书使 APK 可直接安装。若希望每次新版本 APK 都能**直接覆盖安装升级而不卸载旧版**，建议在仓库 `Settings → Secrets and variables → Actions` 配置以下 4 个 Secrets：
+- `ANDROID_KEYSTORE_BASE64`（`.jks`/`.keystore` 文件的 Base64）
+- `ANDROID_KEYSTORE_PASSWORD`
+- `ANDROID_KEY_ALIAS`
+- `ANDROID_KEY_PASSWORD`
 
 ## 常见问题排查
 

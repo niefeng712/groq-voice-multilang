@@ -64,12 +64,16 @@ const REPO_FILES = [
   { path: 'src/ui/settings_dialog.py', desc: 'API Key 连接测试、模型切换、快捷键录制与语言管理' },
   { path: 'src/ui/icon.py', desc: 'QPainter 程序化绘制多尺寸托盘图标（录音中切为红色）' },
   { path: 'src/ui/styles.py', desc: '深色 slate PySide6 QSS 样式表' },
+  { path: 'src/updater.py', desc: 'Windows EXE 客户端内检查更新（仅 exe-v*）、SHA256 校验与自动替换重启' },
   { path: 'scripts/generate_icon.py', desc: '纯标准库生成多尺寸 assets/icon.ico' },
-  { path: '.github/workflows/build-windows.yml', desc: 'windows-latest 单文件 .exe 自动打包与 Tag Release 发布' },
-  { path: 'tests/test_core.py', desc: '核心逻辑单元测试（配置 / JSON 解析 / 快捷键 / WAV）' },
+  { path: 'scripts/next_version.py', desc: '双端独立十进制进位版本号计算（0.0.9→0.1.0，0.9.9→1.0.0）' },
+  { path: '.github/workflows/build-windows.yml', desc: 'windows-latest 自动发布 exe-v* GitHub Release 与 Artifact' },
+  { path: '.github/workflows/build-android.yml', desc: 'ubuntu-latest 自动发布签名版 apk-v* GitHub Release 与 Artifact' },
+  { path: 'android/', desc: '原生 Kotlin Android 客户端（语音转写/多语言卡片/快捷磁贴/APK 内更新）' },
+  { path: 'tests/test_core.py', desc: '核心逻辑单元测试（配置/JSON 解析/快捷键/WAV/版本进位与隔离）' },
   { path: 'config.example.json', desc: '无密钥配置模板' },
   { path: 'requirements.txt', desc: 'Python 3.11+ 依赖清单' },
-  { path: 'README.md', desc: '完整中文使用说明、构建命令与排查指南' },
+  { path: 'README.md', desc: '完整中文使用说明、双端发布流程与排查指南' },
 ];
 
 type SectionId = 'preview' | 'config' | 'workflow';
@@ -212,7 +216,7 @@ export default function App() {
     setNewNative('');
   };
 
-  const releaseCmd = `git tag v1.0.0\ngit push origin v1.0.0`;
+  const releaseCmd = `# 触发 Windows EXE（自动从 exe-v0.0.1 递增）\ngit tag exe-v0.0.1 && git push origin exe-v0.0.1\n\n# 触发 Android APK（独立从 apk-v0.0.1 递增）\ngit tag apk-v0.0.1 && git push origin apk-v0.0.1`;
 
   return (
     <div className="min-h-screen bg-[#0b0f16] text-slate-200">
@@ -281,7 +285,7 @@ export default function App() {
             Windows 系统级中文语音多语言回填工具
           </h1>
           <p className="max-w-3xl text-sm leading-6 text-slate-400">
-            完整 Python 3.11 + PySide6 源码与 GitHub Actions 自动打包工作流已生成至当前仓库。同步到你的 GitHub 仓库后，推送 <span className="font-mono text-slate-200">v*</span> 标签即可在云端自动产出无黑框单文件 <span className="font-mono text-slate-200">groq-voice-multilang.exe</span>。
+            已包含完整 Windows EXE（Python 3.11 + PySide6）与 Android APK（原生 Kotlin）双端源码及自动发布工作流。无论是手动运行 Actions 还是推送标签，均自动发布到 GitHub Release；两端版本号独立从 <span className="font-mono text-slate-200">v0.0.1</span> 开始，按 <span className="font-mono text-slate-200">0.0.9 → 0.1.0 → 0.9.9 → 1.0.0</span> 进位，互不影响。
           </p>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-1 text-xs text-slate-400">
             <span>Python 3.11+</span>
@@ -725,14 +729,14 @@ export default function App() {
 
             <div className="space-y-6 lg:col-span-5">
               <div className="rounded-xl border border-slate-800 bg-[#11161f] p-5 space-y-3">
-                <h2 className="text-sm font-semibold text-slate-100">同步后如何自动打出 Windows .exe</h2>
+                <h2 className="text-sm font-semibold text-slate-100">双端独立 Release 与自动更新</h2>
                 <ol className="space-y-2.5 text-xs leading-5 text-slate-300">
-                  <li>1. 通过右上角 GitHub 面板将本项目同步到 <span className="font-mono text-slate-100">niefeng712/groq-voice-multilang</span>。</li>
-                  <li>2. 在仓库 Settings → Actions → General 中确认 Workflow permissions 为 <span className="font-mono text-slate-100">Read and write permissions</span>。</li>
-                  <li>3. 手动在 Actions 页运行 <span className="font-mono text-slate-100">Build Windows EXE</span> 获取 Artifact，或推送标签触发自动 Release：</li>
+                  <li>1. 同步至 <span className="font-mono text-slate-100">niefeng712/groq-voice-multilang</span>，并确保 Workflow permissions 为 <span className="font-mono text-slate-100">Read and write permissions</span>。</li>
+                  <li>2. 手动在 Actions 运行 <span className="font-mono text-slate-100">Build Windows EXE</span> 或 <span className="font-mono text-slate-100">Build Android APK</span>，无需手打标签即可自动递增版本号、创建 Tag 并发布 GitHub Release。</li>
+                  <li>3. Windows EXE 使用 <span className="font-mono text-slate-100">exe-v*</span>、Android APK 使用 <span className="font-mono text-slate-100">apk-v*</span>，两端均支持在应用内检查更新并严格只检测对应平台。</li>
                 </ol>
                 <div className="relative">
-                  <pre className="rounded-lg border border-slate-800 bg-[#0c1017] p-3 font-mono text-xs text-slate-200">
+                  <pre className="overflow-x-auto rounded-lg border border-slate-800 bg-[#0c1017] p-3 font-mono text-xs text-slate-200">
                     {releaseCmd}
                   </pre>
                   <button
@@ -749,9 +753,9 @@ export default function App() {
               <div className="rounded-xl border border-slate-800 bg-[#11161f] p-5 space-y-2.5">
                 <h2 className="text-sm font-semibold text-slate-100">安全与打包保障</h2>
                 <ul className="space-y-2 text-xs leading-5 text-slate-400">
-                  <li>• 仓库不含任何 API Key，<span className="font-mono text-slate-200">config.json</span> 与 <span className="font-mono text-slate-200">.env</span> 已写入 <span className="font-mono text-slate-200">.gitignore</span>。</li>
-                  <li>• PyInstaller 显式打包 <span className="font-mono text-slate-200">--collect-all sounddevice</span> 与 <span className="font-mono text-slate-200">pynput / pywin32</span> 隐式依赖，避免单文件运行时缺 PortAudio DLL。</li>
-                  <li>• Release 同时附带 <span className="font-mono text-slate-200">SHA256SUMS.txt</span> 校验文件与 <span className="font-mono text-slate-200">config.example.json</span>。</li>
+                  <li>• 仓库不含任何 API Key，<span className="font-mono text-slate-200">config.json</span> 与签名密钥已写入 <span className="font-mono text-slate-200">.gitignore</span>。</li>
+                  <li>• Windows EXE 托盘内置「检查更新」，下载后验证 PE 头与 SHA256 并通过批处理替换重启。</li>
+                  <li>• Android 配置 <span className="font-mono text-slate-200">ANDROID_KEYSTORE_BASE64</span> 等 Secrets 后可固定签名无缝覆盖升级；未配置时自动生成临时密钥保证 APK 可直接安装。</li>
                 </ul>
               </div>
             </div>

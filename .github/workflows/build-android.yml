@@ -1,0 +1,159 @@
+name: Build Android APK
+
+on:
+  push:
+    tags:
+      - "apk-v*"
+  workflow_dispatch:
+    inputs:
+      version_override:
+        description: "可选：手动指定版本号（留空则按 0.0.1 → 0.0.9 → 0.1.0 → 0.9.9 → 1.0.0 自动递增）"
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository with full tag history
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.7"
+
+      - name: Compute next independent APK version
+        id: ver
+        shell: bash
+        run: |
+          EXPLICIT=""
+          if [[ "${{ github.event_name }}" == "push" && "${{ github.ref }}" == refs/tags/apk-v* ]]; then
+            EXPLICIT="${{ github.ref_name }}"
+          elif [[ -n "${{ inputs.version_override }}" ]]; then
+            OV="$(echo "${{ inputs.version_override }}" | xargs)"
+            OV="${OV#apk-v}"
+            OV="${OV#v}"
+            EXPLICIT="apk-v${OV}"
+          fi
+          if [[ -n "$EXPLICIT" ]]; then
+            python3 scripts/next_version.py --prefix apk-v --explicit-tag "$EXPLICIT"
+          else
+            python3 scripts/next_version.py --prefix apk-v --start 0.0.1
+          fi
+
+      - name: Prepare signing keystore
+        id: sign
+        shell: bash
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
+            echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
+            echo "mode=custom" >> "$GITHUB_OUTPUT"
+          else
+            TEMP_PASS="groqvoice-ci-keystore"
+            keytool -genkeypair -v \
+              -keystore "$KEYSTORE_FILE" \
+              -storetype PKCS12 \
+              -alias groqvoice \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
+              -dname "CN=groq-voice-multilang,O=niefeng712,C=CN"
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=groqvoice" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "mode=generated" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build signed Android APK
+        working-directory: android
+        run: |
+          gradle assembleRelease \
+            -PappVersionName="${{ steps.ver.outputs.version }}" \
+            -PappVersionCode="${{ steps.ver.outputs.version_code }}" \
+            --no-daemon
+
+      - name: Package APK and generate checksum
+        shell: bash
+        run: |
+          VER="${{ steps.ver.outputs.version }}"
+          OUT_DIR="dist-android"
+          mkdir -p "$OUT_DIR"
+          SRC_APK="android/app/build/outputs/apk/release/app-release.apk"
+          if [[ ! -f "$SRC_APK" ]]; then
+            echo "Build failed: $SRC_APK not found" >&2
+            exit 1
+          fi
+          APK_NAME="groq-voice-multilang-v${VER}-android.apk"
+          cp "$SRC_APK" "$OUT_DIR/$APK_NAME"
+          (cd "$OUT_DIR" && sha256sum "$APK_NAME" > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR"
+          cat "$OUT_DIR/SHA256SUMS.txt"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: groq-voice-multilang-v${{ steps.ver.outputs.version }}-android-apk
+          path: |
+            dist-android/groq-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk
+            dist-android/SHA256SUMS.txt
+          if-no-files-found: error
+
+      - name: Push tag for workflow_dispatch release
+        if: github.event_name == 'workflow_dispatch'
+        shell: bash
+        run: |
+          TAG="${{ steps.ver.outputs.tag }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -f "$TAG"
+          git push origin "$TAG"
+
+      - name: Publish Android APK GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: "Android APK v${{ steps.ver.outputs.version }}"
+          make_latest: "false"
+          generate_release_notes: true
+          body: |
+            ### Android APK 版 `v${{ steps.ver.outputs.version }}`（versionCode `${{ steps.ver.outputs.version_code }}`）
+            - 文件：`groq-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk`
+            - 版本序列：独立于 Windows EXE，按 `v0.0.1 → ... → v0.0.9 → v0.1.0 → ... → v0.9.9 → v1.0.0` 自动递增。
+            - 签名方式：`${{ steps.sign.outputs.mode }}`（配置 GitHub Secrets `ANDROID_KEYSTORE_BASE64` 等后可保持固定签名覆盖升级）。
+            - 客户端内更新：在设置页点击「检查 APK 更新」即可检测 `apk-v*` 新版本并下载安装。
+          files: |
+            dist-android/groq-voice-multilang-v${{ steps.ver.outputs.version }}-android.apk
+            dist-android/SHA256SUMS.txt
