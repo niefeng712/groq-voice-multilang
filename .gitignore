@@ -1,0 +1,32 @@
+# Secrets & local config (NEVER commit real API keys)
+config.json
+.env
+.env.*
+!.env.example
+*.local
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+env/
+
+# PyInstaller & build outputs
+build/
+dist/
+*.spec
+assets/icon.ico
+*.log
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Companion web preview
+node_modules/
+coverage/

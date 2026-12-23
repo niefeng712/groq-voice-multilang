@@ -1,0 +1,21 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Plus Jakarta Sans", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-sans: "DM Sans", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, monospace;
+}
+
+:root {
+  color-scheme: dark;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: #0b0f16;
+  color: #e2e8f0;
+}
+
+h1, h2, h3 {
+  font-family: var(--font-display);
+}

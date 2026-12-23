@@ -1,0 +1,157 @@
+"""Unit tests for non-GUI core modules (config, groq_client, hotkey, recorder)."""
+
+from __future__ import annotations
+
+import io
+import json
+import tempfile
+import unittest
+import wave
+from pathlib import Path
+from unittest.mock import MagicMock
+
+from src.config import AppConfig, ConfigManager, DEFAULT_LANGUAGES, LanguageItem
+from src.groq_client import GroqAPIError, GroqClient, parse_translation_json
+from src.hotkey import format_hotkey_display, parse_hotkey
+from src.recorder import encode_pcm16_wav
+
+
+class ConfigTests(unittest.TestCase):
+    def test_defaults_include_12_languages_and_safe_flags(self) -> None:
+        cfg = AppConfig.from_dict(None)
+        self.assertEqual(cfg.whisper_model, "whisper-large-v3-turbo")
+        self.assertEqual(cfg.whisper_language, "zh")
+        self.assertEqual(cfg.translation_model, "openai/gpt-oss-20b")
+        self.assertEqual(cfg.hotkey, "Alt+Space")
+        self.assertEqual(cfg.hotkey_mode, "toggle")
+        self.assertFalse(cfg.auto_enter)
+        self.assertTrue(cfg.include_original)
+        self.assertTrue(cfg.restore_clipboard)
+        self.assertEqual(cfg.restore_clipboard_delay_ms, 300)
+        self.assertEqual(len(cfg.languages), 12)
+        expected_codes = {"en", "ja", "ko", "fr", "de", "es", "pt", "ru", "ar", "it", "th", "vi"}
+        self.assertEqual({lang.code for lang in cfg.languages}, expected_codes)
+
+    def test_save_and_reload_atomic(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            mgr = ConfigManager(path=path)
+            cfg = mgr.config
+            cfg.groq_api_key = "gsk_test_placeholder"
+            cfg.hotkey = "Ctrl+Shift+Space"
+            cfg.auto_enter = True
+            cfg.languages.append(LanguageItem(code="nl", name="荷兰语", native_name="Nederlands"))
+            mgr.save(cfg)
+
+            reloaded = ConfigManager(path=path).config
+            self.assertEqual(reloaded.groq_api_key, "gsk_test_placeholder")
+            self.assertEqual(reloaded.hotkey, "Ctrl+Shift+Space")
+            self.assertTrue(reloaded.auto_enter)
+            self.assertEqual(len(reloaded.languages), 13)
+            self.assertEqual(reloaded.languages[-1].code, "nl")
+
+    def test_corrupted_json_falls_back_to_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text("{invalid json", encoding="utf-8")
+            mgr = ConfigManager(path=path)
+            self.assertEqual(len(mgr.config.languages), len(DEFAULT_LANGUAGES))
+            self.assertEqual(mgr.config.groq_api_key, "")
+
+
+class GroqClientTests(unittest.TestCase):
+    def test_parse_plain_json_response(self) -> None:
+        raw = json.dumps({"en": "Hello", "ja": "こんにちは", "ko": "안녕하세요"})
+        res = parse_translation_json(raw, ["en", "ja", "ko"])
+        self.assertEqual(res, {"en": "Hello", "ja": "こんにちは", "ko": "안녕하세요"})
+
+    def test_parse_strips_think_block_and_markdown_fence(self) -> None:
+        raw = '<think>planning translation...</think>\n```json\n{"en": "Hi there", "fr": "Salut"}\n```'
+        res = parse_translation_json(raw, ["en", "fr"])
+        self.assertEqual(res, {"en": "Hi there", "fr": "Salut"})
+
+    def test_parse_unwraps_translations_object(self) -> None:
+        raw = json.dumps({"translations": {"en": "Good morning", "de": "Guten Morgen"}})
+        res = parse_translation_json(raw, ["en", "de"])
+        self.assertEqual(res, {"en": "Good morning", "de": "Guten Morgen"})
+
+    def test_parse_invalid_json_raises(self) -> None:
+        with self.assertRaises(GroqAPIError):
+            parse_translation_json("not valid json at all", ["en"])
+
+    def test_transcribe_audio_request_and_401_error(self) -> None:
+        session = MagicMock()
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {"text": "你好世界"}
+        session.post.return_value = ok_resp
+
+        client = GroqClient(session=session)
+        text = client.transcribe_audio(b"RIFFfake", api_key="gsk_demo")
+        self.assertEqual(text, "你好世界")
+
+        err_resp = MagicMock(status_code=401, text='{"error":{"message":"Invalid API Key"}}')
+        err_resp.json.return_value = {"error": {"message": "Invalid API Key"}}
+        session.post.return_value = err_resp
+        with self.assertRaises(GroqAPIError) as ctx:
+            client.transcribe_audio(b"RIFFfake", api_key="gsk_bad")
+        self.assertEqual(ctx.exception.status_code, 401)
+        self.assertIn("无效", ctx.exception.message)
+
+    def test_translate_batch_uses_json_object_format(self) -> None:
+        session = MagicMock()
+        ok_resp = MagicMock(status_code=200)
+        ok_resp.json.return_value = {
+            "choices": [
+                {"message": {"content": json.dumps({"en": "Good job", "ja": "よくやった"})}}
+            ]
+        }
+        session.post.return_value = ok_resp
+
+        client = GroqClient(session=session)
+        langs = [
+            LanguageItem(code="en", name="英语", native_name="English", enabled=True),
+            LanguageItem(code="ja", name="日语", native_name="日本語", enabled=True),
+        ]
+        result = client.translate_batch(
+            text="干得漂亮",
+            languages=langs,
+            api_key="gsk_demo",
+            model="openai/gpt-oss-20b",
+        )
+        self.assertEqual(result, {"en": "Good job", "ja": "よくやった"})
+        _, kwargs = session.post.call_args
+        self.assertEqual(kwargs["json"]["response_format"], {"type": "json_object"})
+        self.assertEqual(kwargs["json"]["model"], "openai/gpt-oss-20b")
+
+
+class HotkeyTests(unittest.TestCase):
+    def test_parse_and_format_hotkeys(self) -> None:
+        mods, trigger = parse_hotkey("alt+space")
+        self.assertEqual(mods, frozenset({"alt"}))
+        self.assertEqual(trigger, "space")
+        self.assertEqual(format_hotkey_display("alt+space"), "Alt+Space")
+        self.assertEqual(format_hotkey_display("shift+ctrl+v"), "Ctrl+Shift+V")
+        self.assertEqual(format_hotkey_display("f9"), "F9")
+
+    def test_invalid_hotkey_raises(self) -> None:
+        with self.assertRaises(ValueError):
+            parse_hotkey("")
+        with self.assertRaises(ValueError):
+            parse_hotkey("Ctrl+Alt")
+        with self.assertRaises(ValueError):
+            parse_hotkey("Ctrl+A+B")
+
+
+class RecorderTests(unittest.TestCase):
+    def test_encode_pcm16_wav_header(self) -> None:
+        pcm = b"\x00\x00" * 1600  # 0.1s @ 16kHz mono
+        wav_bytes = encode_pcm16_wav(pcm, sample_rate=16000, channels=1)
+        with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+            self.assertEqual(wf.getnchannels(), 1)
+            self.assertEqual(wf.getsampwidth(), 2)
+            self.assertEqual(wf.getframerate(), 16000)
+            self.assertEqual(wf.getnframes(), 1600)
+
+
+if __name__ == "__main__":
+    unittest.main()

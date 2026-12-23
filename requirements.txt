@@ -1,0 +1,16 @@
+# Core GUI & System Tray
+PySide6>=6.7.0,<7.0.0
+
+# Audio capture (stdlib wave handles WAV encoding)
+sounddevice>=0.4.7
+numpy>=1.26.0
+
+# HTTP client for Groq API
+requests>=2.32.0
+
+# Global hotkey listener (supports toggle & hold push-to-talk)
+pynput>=1.7.7
+
+# Clipboard fallback & Windows window focus/paste automation
+pyperclip>=1.9.0
+pywin32>=306; sys_platform == "win32"

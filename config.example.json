@@ -1,0 +1,30 @@
+{
+  "groq_api_key": "",
+  "whisper_model": "whisper-large-v3-turbo",
+  "whisper_language": "zh",
+  "translation_model": "openai/gpt-oss-20b",
+  "hotkey": "Alt+Space",
+  "hotkey_mode": "toggle",
+  "include_original": true,
+  "auto_enter": false,
+  "restore_clipboard": true,
+  "restore_clipboard_delay_ms": 300,
+  "audio_device": null,
+  "audio_sample_rate": 16000,
+  "max_record_seconds": 120,
+  "request_timeout": 30,
+  "languages": [
+    { "code": "en", "name": "英语", "native_name": "English", "enabled": true },
+    { "code": "ja", "name": "日语", "native_name": "日本語", "enabled": true },
+    { "code": "ko", "name": "韩语", "native_name": "한국어", "enabled": true },
+    { "code": "fr", "name": "法语", "native_name": "Français", "enabled": true },
+    { "code": "de", "name": "德语", "native_name": "Deutsch", "enabled": true },
+    { "code": "es", "name": "西班牙语", "native_name": "Español", "enabled": true },
+    { "code": "pt", "name": "葡萄牙语", "native_name": "Português", "enabled": true },
+    { "code": "ru", "name": "俄语", "native_name": "Русский", "enabled": true },
+    { "code": "ar", "name": "阿拉伯语", "native_name": "العربية", "enabled": true },
+    { "code": "it", "name": "意大利语", "native_name": "Italiano", "enabled": true },
+    { "code": "th", "name": "泰语", "native_name": "ไทย", "enabled": true },
+    { "code": "vi", "name": "越南语", "native_name": "Tiếng Việt", "enabled": true }
+  ]
+}

@@ -1,0 +1,6 @@
+{
+  "name": "groq-voice-multilang",
+  "description": "Windows 系统级中文语音/输入转多语言批量翻译并一键回填当前窗口桌面工具（Python + PySide6 + Groq + GitHub Actions 自动打包单文件 exe）。",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
