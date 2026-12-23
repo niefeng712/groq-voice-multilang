@@ -2,8 +2,14 @@ name: Build Android APK
 
 on:
   push:
-    tags:
-      - "apk-v*"
+    branches:
+      - "main"
+      - "master"
+    paths:
+      - "android/**"
+      - "!android/signing/**"
+      - "scripts/next_version.py"
+      - ".github/workflows/build-android.yml"
   workflow_dispatch:
     inputs:
       version_override:
@@ -14,6 +20,10 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-android-apk
+  cancel-in-progress: false
 
 jobs:
   build-android:
@@ -71,6 +81,9 @@ jobs:
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           KEYSTORE_FILE="${RUNNER_TEMP}/release.keystore"
+          ENC_FILE="android/signing/groqvoice-release.jks.enc"
+
+          # Mode 1: Full 4-Secret custom keystore (highest priority)
           if [[ -n "$KEYSTORE_B64" && -n "$KEYSTORE_PASS" && -n "$KEY_ALIAS" && -n "$KEY_PASS" ]]; then
             echo "$KEYSTORE_B64" | base64 --decode > "$KEYSTORE_FILE"
             echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
@@ -78,6 +91,46 @@ jobs:
             echo "ANDROID_KEY_ALIAS=$KEY_ALIAS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=$KEY_PASS" >> "$GITHUB_ENV"
             echo "mode=custom" >> "$GITHUB_OUTPUT"
+
+          # Mode 2 (Recommended): Only 1 Secret ANDROID_KEYSTORE_PASSWORD needed!
+          # Cloud automatically creates once, double-encrypts with AES-256-PBKDF2, and reuses forever.
+          elif [[ -n "$KEYSTORE_PASS" ]]; then
+            ALIAS="${KEY_ALIAS:-groqvoice}"
+            KPASS="${KEY_PASS:-$KEYSTORE_PASS}"
+            if [[ -f "$ENC_FILE" ]]; then
+              openssl enc -d -aes-256-cbc -pbkdf2 -iter 100000 \
+                -in "$ENC_FILE" -out "$KEYSTORE_FILE" -pass env:KEYSTORE_PASS
+              echo "mode=encrypted (reused permanent key)" >> "$GITHUB_OUTPUT"
+            else
+              keytool -genkeypair -v \
+                -keystore "$KEYSTORE_FILE" \
+                -storetype PKCS12 \
+                -alias "$ALIAS" \
+                -keyalg RSA \
+                -keysize 2048 \
+                -validity 10000 \
+                -storepass "$KEYSTORE_PASS" \
+                -keypass "$KPASS" \
+                -dname "CN=groq-voice-multilang,O=niefeng712,C=CN"
+              mkdir -p "$(dirname "$ENC_FILE")"
+              openssl enc -aes-256-cbc -pbkdf2 -iter 100000 -salt \
+                -in "$KEYSTORE_FILE" -out "$ENC_FILE" -pass env:KEYSTORE_PASS
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add "$ENC_FILE"
+              git commit -m "chore(android): save encrypted release keystore [skip ci]"
+              DEFAULT_BRANCH="${{ github.event.repository.default_branch }}"
+              BRANCH="${DEFAULT_BRANCH:-main}"
+              git pull --rebase origin "$BRANCH" || true
+              git push origin "HEAD:${BRANCH}"
+              echo "mode=encrypted (created permanent key)" >> "$GITHUB_OUTPUT"
+            fi
+            echo "ANDROID_KEYSTORE_PATH=$KEYSTORE_FILE" >> "$GITHUB_ENV"
+            echo "ANDROID_KEYSTORE_PASSWORD=$KEYSTORE_PASS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_ALIAS=$ALIAS" >> "$GITHUB_ENV"
+            echo "ANDROID_KEY_PASSWORD=$KPASS" >> "$GITHUB_ENV"
+
+          # Mode 3: Fallback temporary keystore (installable, but won't overwrite-upgrade across runs)
           else
             TEMP_PASS="groqvoice-ci-keystore"
             keytool -genkeypair -v \
@@ -94,7 +147,7 @@ jobs:
             echo "ANDROID_KEYSTORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_ALIAS=groqvoice" >> "$GITHUB_ENV"
             echo "ANDROID_KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
-            echo "mode=generated" >> "$GITHUB_OUTPUT"
+            echo "mode=generated (temp - set 1 secret ANDROID_KEYSTORE_PASSWORD for permanent upgrades)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Build signed Android APK
@@ -131,8 +184,8 @@ jobs:
             dist-android/SHA256SUMS.txt
           if-no-files-found: error
 
-      - name: Push tag for workflow_dispatch release
-        if: github.event_name == 'workflow_dispatch'
+      - name: Push tag for auto/manual release
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         shell: bash
         run: |
           TAG="${{ steps.ver.outputs.tag }}"

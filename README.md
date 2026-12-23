@@ -147,28 +147,32 @@ pyinstaller `
    - **应用内更新**：在 Android 设置页点击「检查 APK 更新」，仅检测 `apk-v*` 新版本并调起系统安装器更新；
    - 源码位于 `android/`，支持 Groq Whisper 中文语音转写、单次 JSON 多语言翻译、卡片点击复制/分享、下拉快捷磁贴（Quick Settings Tile）及系统选中文字菜单（`PROCESS_TEXT`）。
 
-### 触发发布方式
+### 触发发布方式（改哪端只发哪端，互不影响）
 
-- **推荐（全自动递增）**：在 GitHub 仓库 → `Actions` 中分别运行 `Build Windows EXE` 或 `Build Android APK`（留空 `version_override` 即自动算好下一版本号、打标签并发布 Release）。
-- **手动标签触发**：
+两个工作流已配置独立的 **paths 路径过滤**，并支持手动触发：
 
-```bash
-# 仅发布 Windows EXE
-git tag exe-v0.0.1
-git push origin exe-v0.0.1
+- **只改 Windows EXE 代码**（`src/*.py`、`src/**/*.py`、`requirements.txt`、`config.example.json`、`scripts/generate_icon.py`、`tests/**/*.py`、`.github/workflows/build-windows.yml`）→ 推送到 `main` 后**仅打包并发布新版 `exe-v*`**，Android APK 保持上一个版本不变。
+- **只改 Android APK 代码**（`android/**`、`.github/workflows/build-android.yml`）→ 推送到 `main` 后**仅打包并发布新版 `apk-v*`**，Windows EXE 保持上一个版本不变。
+- **只改网页预览或 README**（`src/App.tsx`、`README.md` 等）→ 两个工作流都不会误触发。
+- **手动触发**：GitHub 仓库 → `Actions` → 选择对应工作流 → `Run workflow`（`version_override` 留空自动十进制递增，也可手动指定如 `0.1.0`）。
 
-# 仅发布 Android APK（版本与 EXE 完全独立）
-git tag apk-v0.0.1
-git push origin apk-v0.0.1
-```
+### 开启 GitHub Release 写入权限步骤
 
-### Android 固定签名说明（可选）
+1. 打开仓库页面，点击顶部导航栏 **Settings**（设置）。
+2. 在左侧菜单找到 **Actions** → 点击展开 → 选择 **General**。
+3. 页面滑到最底部 **Workflow permissions** 区域。
+4. 勾选 **Read and write permissions**。
+5. 点击下方的 **Save** 保存。
 
-未配置 Secrets 时，CI 会自动生成临时签名证书使 APK 可直接安装。若希望每次新版本 APK 都能**直接覆盖安装升级而不卸载旧版**，建议在仓库 `Settings → Secrets and variables → Actions` 配置以下 4 个 Secrets：
-- `ANDROID_KEYSTORE_BASE64`（`.jks`/`.keystore` 文件的 Base64）
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_ALIAS`
-- `ANDROID_KEY_PASSWORD`
+### Android 长期免卸载覆盖升级（推荐：仅需 1 个 Secret，无需装 JDK）
+
+1. 打开 GitHub 仓库 → **Settings** → 左侧 **Secrets and variables** → **Actions** → 点击 **New repository secret**。
+2. **只添加 1 项**：
+   - Name：`ANDROID_KEYSTORE_PASSWORD`
+   - Secret：随便设置一个 **16 位以上的强密码**（建议字母+数字+符号，自己记住即可）
+3. 下次运行 **Build Android APK** 时，云端会自动生成永久签名证书，用你的密码通过 AES-256-PBKDF2 双重加密后保存为 `android/signing/groqvoice-release.jks.enc` 并提交到仓库；以后每次打包都会自动解密复用**同一份签名**，实现永久免卸载覆盖升级。
+
+> （可选）如果你更希望完全自行保管证书而不放在仓库里，也可以按传统方式提供全部 4 个 Secrets（`ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`），工作流会优先使用它们。切勿把未加密的 `*.jks` / `*.keystore` 提交到 Git 仓库。
 
 ## 常见问题排查
 

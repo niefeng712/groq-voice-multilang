@@ -755,7 +755,7 @@ export default function App() {
                 <ul className="space-y-2 text-xs leading-5 text-slate-400">
                   <li>• 仓库不含任何 API Key，<span className="font-mono text-slate-200">config.json</span> 与签名密钥已写入 <span className="font-mono text-slate-200">.gitignore</span>。</li>
                   <li>• Windows EXE 托盘内置「检查更新」，下载后验证 PE 头与 SHA256 并通过批处理替换重启。</li>
-                  <li>• Android 配置 <span className="font-mono text-slate-200">ANDROID_KEYSTORE_BASE64</span> 等 Secrets 后可固定签名无缝覆盖升级；未配置时自动生成临时密钥保证 APK 可直接安装。</li>
+                  <li>• Android 仅需添加 1 个 Secret（<span className="font-mono text-slate-200">ANDROID_KEYSTORE_PASSWORD</span>），云端自动生成 AES-256 加密签名并永久复用，无需本地装 JDK。</li>
                 </ul>
               </div>
             </div>
