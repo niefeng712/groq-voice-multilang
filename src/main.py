@@ -207,15 +207,11 @@ class VoiceTranslatorApp:
     def _register_hotkey(self) -> None:
         cfg = self._config_mgr.config
         try:
-            self._hotkey_mgr.start(cfg.hotkey)
+            self._hotkey_mgr.start(cfg.hotkey, mode=cfg.hotkey_mode if cfg.hotkey_auto_record else "toggle")
             self._update_tray_tooltip()
         except Exception as exc:
-            self._logger.exception("Failed to register global hotkey")
-            self._window.show_banner(
-                f"快捷键 {cfg.hotkey} 注册失败：{exc}，可在设置中更换快捷键。",
-                kind="error",
-                show_settings_btn=True,
-            )
+            self._logger.warning("Global hotkey registration warning: %s", exc)
+            self._window.show_banner(str(exc), kind="error", show_settings_btn=True)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -289,8 +285,13 @@ class VoiceTranslatorApp:
                 hwnd = self._injector.capture_foreground_window()
                 if cfg.hotkey_auto_capture and hwnd:
                     def _capture_worker() -> None:
-                        text, replace_all = self._injector.capture_input_text(hwnd)
-                        self._bridge.capture_done.emit(text, replace_all)
+                        text, replace_all = "", False
+                        try:
+                            text, replace_all = self._injector.capture_input_text(hwnd)
+                        except Exception:
+                            self._logger.exception("Auto-capture failed; opening panel anyway")
+                        finally:
+                            self._bridge.capture_done.emit(text, replace_all)
 
                     threading.Thread(target=_capture_worker, daemon=True).start()
                     return

@@ -36,7 +36,7 @@ from src.config import (
     LanguageItem,
     get_config_path,
 )
-from src.hotkey import format_hotkey_display, parse_hotkey
+from src.hotkey import PRESET_HOTKEYS, format_hotkey_display, parse_hotkey
 from src.recorder import list_input_devices
 from src.translator import PROVIDER_LABELS, PROVIDER_ORDER, MultiTranslatorClient, TranslationError
 from src.ui.icon import create_app_icon
@@ -330,6 +330,16 @@ class SettingsDialog(QDialog):
         hk_row.addWidget(self.btn_capture_hk)
         layout.addRow("全局快捷键：", hk_row)
 
+        preset_row = QHBoxLayout()
+        self.hotkey_preset_combo = QComboBox()
+        self.hotkey_preset_combo.addItem("快速选择预设快捷键…", "")
+        for p in PRESET_HOTKEYS:
+            suffix = "（推荐，不冲突）" if p == "Alt+Q" else ""
+            self.hotkey_preset_combo.addItem(f"{p}{suffix}", p)
+        self.hotkey_preset_combo.currentIndexChanged.connect(self._apply_preset_hotkey)
+        preset_row.addWidget(self.hotkey_preset_combo, 1)
+        layout.addRow("快捷预设：", preset_row)
+
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("按一下开始录音，再按一下结束（推荐）", "toggle")
         self.mode_combo.addItem("按住说话，松开结束录音", "hold")
@@ -365,13 +375,19 @@ class SettingsDialog(QDialog):
         layout.addRow("单次最长录音：", self.max_rec_spin)
 
         note = QLabel(
-            "使用方式：在网页/聊天软件输入中文 → 按 Alt+Space 自动抓取并翻译 → 按 1–9 / F1–F12 直接替换原输入框内容。"
+            "使用方式：在网页/聊天软件输入中文 → 按全局快捷键（已原生拦截 Alt+Space，不会再弹出浏览器菜单）→ 按 1–9 / F1–F12 直接替换原输入框。若 Alt+Space 被 PowerToys 等软件占用，可在上方「快捷预设」一键切换 Alt+Q 或 F9。"
         )
         note.setObjectName("SectionNote")
         note.setWordWrap(True)
         layout.addRow("", note)
 
         return page
+
+    def _apply_preset_hotkey(self) -> None:
+        preset = str(self.hotkey_preset_combo.currentData() or "").strip()
+        if preset:
+            self.hotkey_edit.set_capturing(False)
+            self.hotkey_edit.setText(preset)
 
     def _build_languages_tab(self) -> QWidget:
         page = QWidget()

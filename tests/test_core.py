@@ -147,6 +147,22 @@ class HotkeyTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             parse_hotkey("Ctrl+A+B")
 
+    def test_hotkey_to_win32_mapping(self) -> None:
+        from src.hotkey import hotkey_to_win32
+
+        mods, vk = hotkey_to_win32("Alt+Space")
+        self.assertEqual(mods & 0x0001, 0x0001)  # MOD_ALT
+        self.assertEqual(mods & 0x4000, 0x4000)  # MOD_NOREPEAT
+        self.assertEqual(vk, 0x20)
+
+        mods_q, vk_q = hotkey_to_win32("Alt+Q")
+        self.assertEqual(mods_q & 0x0001, 0x0001)
+        self.assertEqual(vk_q, ord("Q"))
+
+        mods_f9, vk_f9 = hotkey_to_win32("F9")
+        self.assertEqual(mods_f9 & 0x000F, 0)
+        self.assertEqual(vk_f9, 0x78)
+
 
 class RecorderTests(unittest.TestCase):
     def test_encode_pcm16_wav_header(self) -> None:
